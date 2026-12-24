@@ -66,6 +66,7 @@ struct FarmHome: View {
             let coopCenter = CGPoint(x: coop.x, y: coop.y - geo.safeAreaInsets.top)
             ZStack(alignment: .top) {
                 farm(camera, top: geo.safeAreaInsets.top)
+                    .accessibilityHidden(true)
                 vignette
                 overviewControls(width: geo.size.width)
                 coopLink(coopCenter, scale: camera.scale)
@@ -282,15 +283,15 @@ struct FarmHome: View {
     }
 
     private func coopLink(_ location: CGPoint, scale: CGFloat) -> some View {
-        Button {
-            router.push(.flock)
-        } label: {
-            Color.clear
-                .frame(width: max(75, 186 * scale), height: max(60, 130 * scale))
-                .contentShape(Rectangle())
-        }
-        .position(location)
-        .accessibilityHidden(true)
+        Color.clear
+            .frame(width: max(75, 186 * scale), height: max(60, 130 * scale))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                TrailFeedback.play(.tap)
+                router.push(.flock)
+            }
+            .position(location)
+            .accessibilityHidden(true)
     }
 
     private func gateLink(at point: CGPoint, scale: CGFloat, size: CGSize) -> some View {

@@ -167,12 +167,14 @@ struct YardBoard: View {
                     .scaledToFit()
                     .shadow(color: .black.opacity(0.52), radius: 2, y: 1.5)
                     .rotation3DEffect(
-                        .degrees(complete && !quiet ? -74 : 0),
-                        axis: (x: 0, y: 1, z: 0), anchor: .leading
+                        .degrees(complete && !quiet ? 74 : 0),
+                        axis: (x: 0, y: 1, z: 0), anchor: .leading,
+                        perspective: 0.38
                     )
                     .opacity(complete && quiet ? 0.25 : 1)
             }
             .frame(width: grid.pitch * 0.81, height: grid.pitch * 0.81)
+            .clipped()
             .animation(.easeInOut(duration: quiet ? 0.14 : 0.33), value: complete)
             .position(grid.center(yard.gate))
         }

@@ -121,7 +121,7 @@ nonisolated enum TrailRules: Sendable {
     }
 }
 
-extension YardRule {
+nonisolated extension YardRule {
     fileprivate func exitRejection(incoming: Int, outgoing: Int) -> String? {
         switch kind {
         case "straight":

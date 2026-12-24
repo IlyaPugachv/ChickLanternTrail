@@ -3,7 +3,7 @@ import SwiftUI
 extension Color {
     static let ink = Color(red: 0.027, green: 0.067, blue: 0.129)
     static let midnight = Color(red: 0.063, green: 0.118, blue: 0.224)
-    static let brass = Color(red: 0.96, green: 0.75, blue: 0.37)
+    nonisolated static let brass = Color(red: 0.96, green: 0.75, blue: 0.37)
     static let cream = Color(red: 1, green: 0.95, blue: 0.83)
     static let lagoon = Color(red: 0.40, green: 0.88, blue: 0.89)
     static let coral = Color(red: 1, green: 0.53, blue: 0.42)
@@ -15,8 +15,21 @@ extension Font {
     }
 }
 
-struct TrailPressStyle: ButtonStyle {
+struct TrailPressStyle: PrimitiveButtonStyle {
     var silent = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role) {
+            if !silent { TrailFeedback.play(.tap) }
+            configuration.trigger()
+        } label: {
+            configuration.label
+        }
+        .buttonStyle(TrailPressAppearance())
+    }
+}
+
+private struct TrailPressAppearance: ButtonStyle {
 
     @Environment(\.accessibilityReduceMotion) private var quiet
     @Environment(\.isEnabled) private var enabled
@@ -34,13 +47,6 @@ struct TrailPressStyle: ButtonStyle {
                 value: pressed
             )
             .animation(.easeInOut(duration: 0.16), value: enabled)
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    if enabled && !silent {
-                        TrailFeedback.play(.tap)
-                    }
-                }
-            )
     }
 }
 

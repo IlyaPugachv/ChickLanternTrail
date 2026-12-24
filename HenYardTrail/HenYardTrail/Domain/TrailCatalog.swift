@@ -52,7 +52,7 @@ nonisolated struct TrailCatalog: Codable, Hashable, Sendable {
     }
 }
 
-private extension Yard {
+nonisolated private extension Yard {
     var hasValidLayout: Bool {
         guard !title.isEmpty,
               (3...6).contains(size),
@@ -100,7 +100,7 @@ private extension Yard {
     }
 }
 
-private extension YardRule {
+nonisolated private extension YardRule {
     func isValid(total: Int) -> Bool {
         func adjacent(_ i: Int, _ j: Int) -> Bool {
             TrailDirection(offset: cells[i] - cells[j]) != nil

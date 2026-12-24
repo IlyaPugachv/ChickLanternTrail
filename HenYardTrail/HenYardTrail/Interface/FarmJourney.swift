@@ -16,8 +16,8 @@ struct TravellingEmblem: View {
 
     @State private var departed = false
 
-    private var isStep: Bool { image == "hytTile" }
-    private var isFeather: Bool { image == "hytFeather" }
+    nonisolated private var isStep: Bool { image == "hytTile" }
+    nonisolated private var isFeather: Bool { image == "hytFeather" }
 
     var body: some View {
         Color.clear
@@ -34,7 +34,7 @@ struct TravellingEmblem: View {
             .accessibilityHidden(true)
     }
 
-    private func emblem(at fraction: CGFloat) -> some View {
+    nonisolated private func emblem(at fraction: CGFloat) -> some View {
         let t = min(1, max(0, fraction))
         let arc = sin(CGFloat.pi * t)
         let x = start.midX + (end.midX - start.midX) * t

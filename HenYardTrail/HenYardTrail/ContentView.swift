@@ -238,7 +238,6 @@ private struct TrailStage: View {
             .background { Color.ink.ignoresSafeArea() }
             .guideSurface(router, enabled: active)
             .allowsHitTesting(active && !router.departing)
-            .accessibilityHidden(!active)
             .opacity(active || (behind && pull > 0) ? 1 : 0)
             .offset(x: active && !quiet ? pull : 0)
             .transition(quiet ? .opacity : page.route.entrance)
@@ -249,6 +248,8 @@ private struct TrailStage: View {
                     router.back()
                 }
             }
+            .accessibilityElement(children: active ? .contain : .ignore)
+            .accessibilityHidden(!active)
     }
 
     private func edgeDrag(width: CGFloat) -> some Gesture {

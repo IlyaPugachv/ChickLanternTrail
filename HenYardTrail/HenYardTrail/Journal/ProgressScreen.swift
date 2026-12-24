@@ -142,10 +142,11 @@ struct ProgressScreen: View {
     }
 
     private func ordered(_ yards: [Yard]) -> [Yard] {
-        yards.sorted { lhs, rhs in
+        let progress = store.progress
+        return yards.sorted { lhs, rhs in
             func position(_ level: Yard) -> Int {
                 if level.isSide { return 13 }
-                let number = store.number(level)
+                let number = progress.displayNumber(for: level)
                 return number > 0 ? number : 5
             }
             let left = position(lhs)

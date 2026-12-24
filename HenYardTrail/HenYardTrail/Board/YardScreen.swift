@@ -145,6 +145,7 @@ struct YardScreen: View {
     var body: some View {
         ZStack {
             YardBackdrop(chapter: yard.chapterID)
+                .accessibilityHidden(true)
             stage
                 .allowsHitTesting(sheet == nil)
                 .accessibilityHidden(sheet != nil)
@@ -191,7 +192,9 @@ struct YardScreen: View {
     }
 
     private var stage: some View {
-        YardComposition(size: yard.size, expanded: showHint || day != nil) { compact in
+        let accept: ((Int, Bool) -> Bool)? = canDraw ? { cell, drag in advance(cell, drag) } : nil
+        let takeBack: (() -> Void)? = canDraw && canUndo ? { undo() } : nil
+        return YardComposition(size: yard.size, expanded: showHint || day != nil) { compact in
             YardHeading(
                 title: chapterName,
                 number: heading,
@@ -222,8 +225,8 @@ struct YardScreen: View {
                 paused: sheet != nil || store.saveError != nil,
                 pipWalking: previewSteps != nil || (!loaded && shouldWalkOpening),
                 showFinishEffect: completed && !feedbackBlocked,
-                onUndo: canDraw && canUndo ? undo : nil,
-                onStep: canDraw ? advance : nil
+                onUndo: takeBack,
+                onStep: accept
             )
             .opacity(failed ? 0.88 : 1)
             .animation(.easeOut(duration: 0.18), value: failed)

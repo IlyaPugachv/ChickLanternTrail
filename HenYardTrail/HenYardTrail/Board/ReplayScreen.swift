@@ -42,7 +42,10 @@ struct ReplayScreen: View {
                 } board: {
                     YardBoard(yard: yard, path: prefix, available: [], fixedCount: boundary,
                               scrubbing: scrubbing)
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Your saved route")
+                        .accessibilityValue(stepCaption)
+                        .accessibilityAddTraits(.isImage)
                 } footer: {
                     playbackStrip
                 }

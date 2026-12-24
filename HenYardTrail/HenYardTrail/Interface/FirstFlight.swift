@@ -41,7 +41,7 @@ struct FirstFlight: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background { FlightNight(page: page) }
+        .background { FlightNight(page: page).accessibilityHidden(true) }
         .foregroundStyle(Color.cream)
         .disabled(closing)
         .alert("Leave the lesson?", isPresented: $skipping) {
@@ -395,17 +395,22 @@ private struct FlightPractice: View {
     }
 
     private func practiceBoard(side: CGFloat) -> some View {
-        YardBoard(
+        let accept: ((Int, Bool) -> Bool)? = solved ? nil : { cell, dragging in
+            handleStep(cell, dragging: dragging)
+        }
+        let attemptedGate: Int? = waitingForUndo ? yard.gate : nil
+        let board = YardBoard(
             yard: yard,
             path: path,
             available: available,
             chick: page == .rescue ? 32 : nil,
             highlighted: available,
-            warning: warningCell ?? (waitingForUndo ? yard.gate : nil),
+            warning: warningCell ?? attemptedGate,
             warningID: warningID,
             dragging: dragged,
-            onStep: solved ? nil : handleStep
+            onStep: accept
         )
+        return board
         .frame(width: side, height: side)
         .overlay {
             if let target {
@@ -605,10 +610,12 @@ private struct FlightPulse: ViewModifier {
     @State private var started = false
 
     func body(content: Content) -> some View {
-        content
+        let quiet = self.quiet
+        let light = Color.brass
+        return content
             .keyframeAnimator(initialValue: 0.0, trigger: started) { view, glow in
                 view
-                    .shadow(color: .brass.opacity(quiet ? 0.5 : 0.38 + glow * 0.54), radius: 5)
+                    .shadow(color: light.opacity(quiet ? 0.5 : 0.38 + glow * 0.54), radius: 5)
                     .brightness(quiet ? 0 : glow * 0.2)
             } keyframes: { _ in
                 CubicKeyframe(1.0, duration: 0.4)

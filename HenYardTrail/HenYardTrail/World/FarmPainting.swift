@@ -363,6 +363,9 @@ private struct RestoredObject: View {
     }
 
     var body: some View {
+        let quiet = self.quiet
+        let pivot = self.pivot
+        let responseAngle = self.responseAngle
         ZStack {
             if part == .beacon || part == .lookout {
                 Circle()

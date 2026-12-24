@@ -45,7 +45,7 @@ enum TrailFeedback {
     private static var hapticEnabled = true
     private static var soundEnabled = false
     private static var foreground = true
-    private static var players: [String: AVAudioPlayer] = [:]
+    private static let audio = TrailAudio.commands()
     private static var lastStepAudio: TimeInterval = 0
     private static var lastStepTouch: TimeInterval = 0
     private static var lastEvent: Event?
@@ -57,38 +57,23 @@ enum TrailFeedback {
         hapticEnabled = haptics
         guard sound != soundEnabled else { return }
         soundEnabled = sound
-        if sound {
-            prepareSounds()
-        } else {
-            for player in players.values {
-                player.stop()
-            }
-        }
+        updateAudio()
     }
 
     static func setForeground(_ active: Bool) {
         foreground = active
-        if !active {
-            tapTask?.cancel()
-            for player in players.values {
-                player.stop()
-            }
-        }
+        if !active { tapTask?.cancel() }
+        if soundEnabled { updateAudio() }
     }
 
-    private static func prepareSounds() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.ambient, mode: .default)
+    private static func updateAudio() {
+        guard soundEnabled && foreground else {
+            audio.yield(.stop)
+            return
+        }
         var keys = Event.allCases.filter { $0 != .step }.map(\.rawValue)
         keys.append(contentsOf: ["step1", "step2"])
-        for key in keys where players[key] == nil {
-            let resource = Bundle.main.url(forResource: key, withExtension: "wav")
-                ?? Bundle.main.url(forResource: key, withExtension: "wav", subdirectory: "Audio")
-            if let resource, let player = try? AVAudioPlayer(contentsOf: resource) {
-                player.prepareToPlay()
-                players[key] = player
-            }
-        }
+        audio.yield(.prepare(keys))
     }
 
     static func play(_ event: Event) {
@@ -123,11 +108,7 @@ enum TrailFeedback {
                 key = alternate ? "step1" : "step2"
                 lastStepAudio = now
             }
-            if let player = players[key] {
-                player.volume = event.volume
-                player.currentTime = 0
-                player.play()
-            }
+            audio.yield(.play(key, event.volume))
         }
 
         guard hapticEnabled else { return }
@@ -154,5 +135,42 @@ enum TrailFeedback {
         case .finish:
             notification.notificationOccurred(.success)
         }
+    }
+}
+
+// One consumer owns the players for the app's lifetime. Session activation,
+// playback and stops stay ordered without blocking touch or haptic feedback.
+nonisolated private enum TrailAudio: Sendable {
+    case prepare([String])
+    case play(String, Float)
+    case stop
+
+    static func commands() -> AsyncStream<TrailAudio>.Continuation {
+        let (stream, continuation) = AsyncStream<TrailAudio>.makeStream()
+        Task.detached(priority: .userInitiated) {
+            var players: [String: AVAudioPlayer] = [:]
+            for await command in stream {
+                switch command {
+                case .prepare(let keys):
+                    try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default)
+                    for key in keys where players[key] == nil {
+                        let url = Bundle.main.url(forResource: key, withExtension: "wav")
+                            ?? Bundle.main.url(forResource: key, withExtension: "wav", subdirectory: "Audio")
+                        if let url, let player = try? AVAudioPlayer(contentsOf: url) {
+                            player.prepareToPlay()
+                            players[key] = player
+                        }
+                    }
+                case .play(let key, let volume):
+                    guard let player = players[key] else { continue }
+                    player.volume = volume
+                    player.currentTime = 0
+                    player.play()
+                case .stop:
+                    for player in players.values { player.stop() }
+                }
+            }
+        }
+        return continuation
     }
 }
