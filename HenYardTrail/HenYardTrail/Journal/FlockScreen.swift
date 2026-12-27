@@ -5,7 +5,7 @@ struct FlockScreen: View {
     @Environment(TrailStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
-    @State private var portrait: Yard?
+    @Binding var portrait: Yard?
     @State private var leafOpened = false
     @State private var request = 0
     @Namespace private var pictures
@@ -27,10 +27,8 @@ struct FlockScreen: View {
             if let portrait, let chapter = store.chapters.first(where: { $0.id == portrait.chapterID }) {
                 FlockPortrait(chapter: chapter, level: portrait, pictures: pictures) {
                     router.dismissTip()
-                    let source = portrait.id
                     withAnimation(pageTurn) {
                         self.portrait = nil
-                        focus = source
                     }
                 }
                 .transition(.opacity)
@@ -41,6 +39,9 @@ struct FlockScreen: View {
         .frame(maxWidth: 660, maxHeight: .infinity)
         .frame(maxWidth: .infinity)
         .background { JournalBinding() }
+        .onChange(of: portrait?.id) { previous, current in
+            if current == nil { focus = previous }
+        }
     }
 
     private var pageTurn: Animation {

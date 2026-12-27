@@ -248,7 +248,7 @@ private struct TrailStage: View {
     }
 
     private var hasOverlay: Bool {
-        router.tip != nil || router.pages.last?.yardSheet != nil
+        router.tip != nil || router.pages.last?.yardSheet != nil || router.pages.last?.flockPortrait != nil
     }
 
     private func dismissTop() {
@@ -260,6 +260,10 @@ private struct TrailStage: View {
         if let page = router.pages.last, let sheet = page.yardSheet {
             withAnimation(.easeInOut(duration: quiet ? 0.14 : 0.24)) {
                 page.yardSheet = sheet == .pausedRules ? .pause : nil
+            }
+        } else if let page = router.pages.last, page.flockPortrait != nil {
+            withAnimation(quiet ? .easeOut(duration: 0.15) : .spring(duration: 0.36, bounce: 0.06)) {
+                page.flockPortrait = nil
             }
         } else {
             router.back()
@@ -294,7 +298,8 @@ private struct TrailStage: View {
         case .daily:
             DailyScreen()
         case .flock:
-            FlockScreen()
+            @Bindable var page = page
+            FlockScreen(portrait: $page.flockPortrait)
         case .progress:
             ProgressScreen()
         case .settings:

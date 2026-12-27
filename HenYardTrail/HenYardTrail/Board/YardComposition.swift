@@ -394,7 +394,7 @@ struct YardControls: View {
             .frame(maxWidth: .infinity, minHeight: 58)
             .contentShape(Rectangle())
         }
-        .accessibilityValue(title == "Undo" ? "\(undos) undos used" : "")
+        .accessibilityValue(title == "Undo" ? "\(undos) \(undos == 1 ? "undo" : "undos") used" : "")
         .disabled(!enabled)
     }
 }

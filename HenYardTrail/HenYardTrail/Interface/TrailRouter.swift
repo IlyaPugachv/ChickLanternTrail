@@ -53,6 +53,7 @@ final class TrailPage: Identifiable {
     let id = UUID()
     let route: TrailRoute
     var yardSheet: YardScreen.Sheet?
+    var flockPortrait: Yard?
 
     init(route: TrailRoute) {
         self.route = route
