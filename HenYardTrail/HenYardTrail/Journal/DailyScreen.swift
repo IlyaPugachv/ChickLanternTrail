@@ -2,6 +2,45 @@ import SwiftUI
 import Combine
 import UIKit
 
+struct LocalDayRefresh: ViewModifier {
+    let active: Bool
+    let refresh: @MainActor () -> Void
+    @State private var midnight: Date?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: active, initial: true) { update() }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                update()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                update()
+            }
+            .task(id: midnight) {
+                guard let midnight else { return }
+                // System day-change notifications can arrive after the local day has ended.
+                while midnight > Date() {
+                    do {
+                        try await Task.sleep(for: .seconds(midnight.timeIntervalSinceNow))
+                    } catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                update()
+            }
+    }
+
+    private func update() {
+        guard active else {
+            midnight = nil
+            return
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        midnight = calendar.dateInterval(of: .day, for: Date())?.end
+        refresh()
+    }
+}
+
 struct DailyScreen: View {
     @Environment(TrailRouter.self) private var router
     @Environment(TrailStore.self) private var store
@@ -66,10 +105,9 @@ struct DailyScreen: View {
         .foregroundStyle(Color.cream)
         .frame(maxWidth: .infinity)
         .background { JournalBinding() }
-        .onChange(of: active, initial: true) {
-            if active {
-                refresh()
-            } else {
+        .modifier(LocalDayRefresh(active: active, refresh: refresh))
+        .onChange(of: active) {
+            if !active {
                 helpRequest = 0
                 pendingDay = nil
             }
@@ -83,12 +121,6 @@ struct DailyScreen: View {
         }
         .onChange(of: store.saveError) { _, error in
             if active && error == nil && store.dailyYard(key) == nil { refresh() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-            if active { refresh() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-            if active { refresh() }
         }
         .task(id: active ? "\(key).\(prefix.count)" : "") {
             guard active, !prefix.isEmpty else { return }

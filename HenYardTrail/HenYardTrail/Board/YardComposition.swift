@@ -260,6 +260,7 @@ struct YardRibbon: View {
             .font(.subheadline)
             .monospacedDigit()
             .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isStaticText)
             .accessibilityLabel(TrailRules.tip(for: rule, path: path))
         }
     }

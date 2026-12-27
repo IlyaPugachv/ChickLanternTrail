@@ -131,7 +131,7 @@ struct ProgressScreen: View {
                         Text("\(rows.count)")
                             .font(.headline.monospacedDigit())
                             .foregroundStyle(Color.brass)
-                            .accessibilityLabel("\(rows.count) yards shown")
+                            .accessibilityLabel(rows.count == 1 ? "1 yard shown" : "\(rows.count) yards shown")
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 11)

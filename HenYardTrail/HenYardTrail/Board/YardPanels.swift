@@ -3,6 +3,7 @@ import SwiftUI
 /// The panel keeps the board in place. A low target can move the action
 /// panel to the top without moving the board under the player's finger.
 private struct YardPanel<Content: View>: View {
+    @Environment(TrailRouter.self) private var router
     var top = false
     var centered = false
     var prominent = false
@@ -29,7 +30,9 @@ private struct YardPanel<Content: View>: View {
                 .padding(.vertical, 10)
             }
         }
-        .accessibilityAddTraits(.isModal)
+        .accessibilityElement(children: .contain)
+        // Pip is drawn above the sheet, outside its accessibility subtree.
+        .accessibilityAddTraits(router.tip == nil ? .isModal : [])
     }
 
     private var panelBody: some View {
@@ -315,43 +318,45 @@ struct YardResult: View {
         }
     }
 
+    private func panelButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+    }
+
     @ViewBuilder
     private var failureControls: some View {
         TrailButton("Undo", icon: "hytUndo", silent: true, action: undo)
             .pipTarget("result.undo")
         PanelFlow {
-            Button("Ask Pip", action: ask)
-                .frame(maxWidth: .infinity, minHeight: 44)
-            Button("Restart", action: restart)
+            panelButton("Ask Pip", action: ask)
+            panelButton("Restart", action: restart)
                 .buttonStyle(TrailPressStyle(silent: true))
-                .frame(maxWidth: .infinity, minHeight: 44)
-            Button(day == nil ? "Map" : "Back to Daily") {
+            panelButton(day == nil ? "Map" : "Back to Daily") {
                 if day == nil { openMap(yard.chapterID) }
                 else { router.back() }
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        Button("Back to Yard", action: inspect)
-            .foregroundStyle(Color.brass)
-            .frame(minHeight: 44)
+        Button(action: inspect) {
+            Text("Back to Yard")
+                .foregroundStyle(Color.brass)
+                .frame(minHeight: 44)
+        }
     }
 
     @ViewBuilder
     private var completionControls: some View {
         TrailButton(nextAction, icon: "hytPlay", action: continueFromResult)
         PanelFlow {
-            Button("Route Replay", action: replay)
-                .frame(maxWidth: .infinity, minHeight: 44)
-            Button("Play Again", action: playAgain)
+            panelButton("Route Replay", action: replay)
+            panelButton("Play Again", action: playAgain)
                 .buttonStyle(TrailPressStyle(silent: true))
-                .frame(maxWidth: .infinity, minHeight: 44)
         }
         PanelFlow {
-            Button("Back to Yard", action: inspect)
-                .frame(maxWidth: .infinity, minHeight: 44)
+            panelButton("Back to Yard", action: inspect)
             if nextAction != "Return Home" {
-                Button("Return Home") { router.home() }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                panelButton("Return Home") { router.home() }
             }
         }
         .foregroundStyle(Color.brass)

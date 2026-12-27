@@ -186,7 +186,7 @@ struct YardBoard: View {
                 let focus = inspected.map { index in
                     yard.rules.indices.contains(index) && yard.rules[index].cells.contains(cell)
                 } ?? false
-                TileFocus(
+                let tile = TileFocus(
                     pitch: grid.pitch,
                     available: available.contains(cell),
                     emphasized: highlighted.contains(cell) || focus,
@@ -198,24 +198,25 @@ struct YardBoard: View {
                 .contentShape(Rectangle())
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibleName(cell))
-                .accessibilityAddTraits(available.contains(cell) && onStep != nil ? .isButton : [])
+                Group {
+                    if let onStep, !paused, available.contains(cell) {
+                        tile
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { _ = onStep(cell, false) }
+                            .accessibilityAction(named: "Move here") { _ = onStep(cell, false) }
+                    } else {
+                        tile.accessibilityAddTraits(.isStaticText)
+                    }
+                }
                 .accessibilitySortPriority(cell == current ? 3 : available.contains(cell) ? 2 : 1)
                 .accessibilityFocused($focusedCell, equals: cell)
                 .accessibilityActions {
-                    if let onStep, !paused, available.contains(cell) {
-                        Button("Move here") { _ = onStep(cell, false) }
-                    }
                     if let onStep, !paused, cell == current {
                         ForEach(available.sorted(), id: \.self) { destination in
                             let direction = RuleMarks.direction(to: destination - cell).capitalized
                             Button("Move \(direction)") { _ = onStep(destination, false) }
                         }
                         if let onUndo { Button("Undo", action: onUndo) }
-                    }
-                }
-                .accessibilityAction {
-                    if available.contains(cell) && !paused {
-                        _ = onStep?(cell, false)
                     }
                 }
                 .position(grid.center(cell))

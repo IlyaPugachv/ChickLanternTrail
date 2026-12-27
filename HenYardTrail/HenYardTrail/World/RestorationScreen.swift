@@ -67,6 +67,10 @@ struct RestorationScreen: View {
         }
         .foregroundStyle(Color.cream)
         .onAppear {
+            if let branch = router.repairBranch {
+                choice = available.first { $0.branch == branch }
+                router.repairBranch = nil
+            }
             if store.guideTips && !store.hasSeen("repair") && requested == nil {
                 askPip()
             }
@@ -181,13 +185,15 @@ struct RestorationScreen: View {
         }
         TrailButton("Repair \(part.title)", silent: true) { confirm(part) }
             .disabled(!canConfirm(part))
-        Button("Later") {
+        Button {
             guard requested == nil else { return }
             router.back()
+        } label: {
+            Text("Later")
+                .frame(minWidth: 44, minHeight: 44)
         }
         .font(.headline)
         .foregroundStyle(Color.brass)
-        .frame(minHeight: 44)
     }
 
     private func partChoice(_ item: FarmPart, selected: Bool) -> some View {
@@ -272,9 +278,13 @@ struct RestorationScreen: View {
             .pipTarget("repair.play")
             .id("repair.play")
         }
-        Button("Return Home") { router.home() }
-            .font(.headline)
-            .frame(minHeight: 44)
+        Button {
+            router.home()
+        } label: {
+            Text("Return Home")
+                .font(.headline)
+                .frame(minHeight: 44)
+        }
     }
 
     private func guideTarget(_ selected: FarmPart) -> String {

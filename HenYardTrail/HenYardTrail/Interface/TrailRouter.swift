@@ -48,9 +48,15 @@ enum TrailRoute: Hashable {
     }
 }
 
-struct TrailPage: Identifiable {
+@Observable
+final class TrailPage: Identifiable {
     let id = UUID()
     let route: TrailRoute
+    var yardSheet: YardScreen.Sheet?
+
+    init(route: TrailRoute) {
+        self.route = route
+    }
 }
 
 struct GuideMoment: Identifiable {
@@ -68,6 +74,7 @@ final class TrailRouter {
     private(set) var departing = false
     var helpRequest: String?
     var focusYardID: String?
+    var repairBranch: String?
     var reduced = false
     var returnToGuide = false
 
@@ -81,6 +88,7 @@ final class TrailRouter {
     private func update(_ next: [TrailPage]) {
         dismissTip()
         gateTask?.cancel()
+        if next.last?.route != .repair { repairBranch = nil }
         let duration = reduced ? 0.16 : (next.last?.route.isBoard == true ? 0.37 : 0.32)
         withAnimation(.easeInOut(duration: duration)) {
             departing = false

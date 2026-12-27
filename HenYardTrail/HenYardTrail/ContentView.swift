@@ -166,6 +166,7 @@ struct ContentView: View {
             .frame(maxWidth: 340)
             .nightPanel()
             .padding()
+            .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
         }
     }
@@ -233,23 +234,36 @@ private struct TrailStage: View {
     private func layer(_ page: TrailPage, index: Int) -> some View {
         let active = page.id == router.pages.last?.id
         let behind = index == router.pages.count - 2
-        return screen(page.route)
+        return screen(page)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background { Color.ink.ignoresSafeArea() }
             .guideSurface(router, enabled: active)
             .allowsHitTesting(active && !router.departing)
-            .opacity(active || (behind && pull > 0) ? 1 : 0)
-            .offset(x: active && !quiet ? pull : 0)
+            .opacity(active || (behind && pull > 0 && !hasOverlay) ? 1 : 0)
+            .offset(x: active && !quiet && !hasOverlay ? pull : 0)
             .transition(quiet ? .opacity : page.route.entrance)
-            .accessibilityAction(.escape) {
-                if router.tip != nil {
-                    router.closeGuide()
-                } else if !store.settlingResult && !store.saving && router.top != .sunrise {
-                    router.back()
-                }
-            }
-            .accessibilityElement(children: active ? .contain : .ignore)
+            .accessibilityElement(children: .contain)
             .accessibilityHidden(!active)
+            .accessibilityAction(.escape) { dismissTop() }
+    }
+
+    private var hasOverlay: Bool {
+        router.tip != nil || router.pages.last?.yardSheet != nil
+    }
+
+    private func dismissTop() {
+        if router.tip != nil {
+            router.closeGuide()
+            return
+        }
+        guard !store.settlingResult, !store.saving, router.top != .sunrise else { return }
+        if let page = router.pages.last, let sheet = page.yardSheet {
+            withAnimation(.easeInOut(duration: quiet ? 0.14 : 0.24)) {
+                page.yardSheet = sheet == .pausedRules ? .pause : nil
+            }
+        } else {
+            router.back()
+        }
     }
 
     private func edgeDrag(width: CGFloat) -> some Gesture {
@@ -266,13 +280,13 @@ private struct TrailStage: View {
                 withAnimation(.easeOut(duration: 0.17)) { pull = 0 }
                 if shouldLeave && !store.settlingResult && !store.saving && router.top != .sunrise {
                     TrailFeedback.play(.tap)
-                    router.back()
+                    dismissTop()
                 }
             }
     }
 
-    @ViewBuilder private func screen(_ route: TrailRoute) -> some View {
-        switch route {
+    @ViewBuilder private func screen(_ page: TrailPage) -> some View {
+        switch page.route {
         case .farm:
             FarmHome()
         case .map(let chapterID):
@@ -295,7 +309,8 @@ private struct TrailStage: View {
             Homecoming()
         case .yard(let id, let day):
             if let yard = store.yard(id) {
-                YardScreen(yard: yard, day: day)
+                @Bindable var page = page
+                YardScreen(yard: yard, day: day, sheet: $page.yardSheet)
             } else {
                 unavailable
             }

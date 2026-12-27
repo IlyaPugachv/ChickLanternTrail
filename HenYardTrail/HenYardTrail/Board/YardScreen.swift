@@ -8,7 +8,7 @@ struct YardScreen: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var quiet
 
-    private enum Sheet: Equatable {
+    enum Sheet: Equatable {
         case pause, rules, pausedRules, result
     }
 
@@ -19,7 +19,7 @@ struct YardScreen: View {
         let created: Date
     }
 
-    @State private var sheet: Sheet?
+    @Binding var sheet: Sheet?
     @State private var event: ResultEvent?
     @State private var displayWin: TrailWin?
     @State private var previewSteps: Int?
@@ -148,6 +148,7 @@ struct YardScreen: View {
                 .accessibilityHidden(true)
             stage
                 .allowsHitTesting(sheet == nil)
+                .accessibilityElement(children: .contain)
                 .accessibilityHidden(sheet != nil)
             if let sheet {
                 modal(sheet)
@@ -157,6 +158,9 @@ struct YardScreen: View {
         }
         .foregroundStyle(Color.cream)
         .onAppear(perform: open)
+        .onChange(of: sheet) {
+            if sheet != .rules && sheet != .pausedRules { highlightedRule = nil }
+        }
         .onDisappear {
             previewSteps = nil
             router.dismissTip()

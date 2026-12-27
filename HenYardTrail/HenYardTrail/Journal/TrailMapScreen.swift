@@ -22,6 +22,7 @@ struct TrailMapScreen: View {
 private struct FarmAtlas: View {
     @Environment(TrailStore.self) private var store
     @Environment(TrailRouter.self) private var router
+    @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     @State private var section = JournalFilter.overview
@@ -30,6 +31,9 @@ private struct FarmAtlas: View {
     @State private var initialFocus = false
     @State private var unrolled = false
     @State private var helpRequest = 0
+    @State private var dayKey = ""
+
+    private var active: Bool { router.top == .map(nil) && phase == .active }
 
     private var current: String {
         store.currentChapter?.id ?? store.chapters.last?.id ?? "C1"
@@ -64,13 +68,20 @@ private struct FarmAtlas: View {
 
     private var explanation: String {
         switch section {
-        case .side: "Open a side trail to earn an engraved feather."
+        case .side: store.completed == 90
+            ? "All 18 feathers are yours. Open a trail to watch your route."
+            : "Open a side trail to earn an engraved feather."
         case .playing: filtered.isEmpty
             ? "Return to the map to start your next trail."
             : "Open an unfinished yard to pick up where you left off."
-        default: store.needsRepair
-            ? "Open this chapter to choose a repair."
-            : "Open this chapter to find your next yard."
+        default:
+            if store.storyCount == 72 {
+                "Open this chapter to revisit a yard or a side trail."
+            } else if store.needsRepair {
+                "Open this chapter to choose a repair."
+            } else {
+                "Open this chapter to find your next yard."
+            }
         }
     }
 
@@ -125,6 +136,7 @@ private struct FarmAtlas: View {
                 router.explain("map", text: explanation)
                 if !store.hasSeen("map") { store.markSeen("map") }
             }
+            .modifier(LocalDayRefresh(active: active) { dayKey = store.today })
             .onChange(of: section) {
                 preview = nil
                 inspected = nil
@@ -141,6 +153,7 @@ private struct FarmAtlas: View {
     }
 
     private var summary: some View {
+        let stamped = store.stamps.contains(dayKey)
         let layout = type >= .xxLarge
             ? AnyLayout(VStackLayout(spacing: 12))
             : AnyLayout(HStackLayout(spacing: 6))
@@ -151,7 +164,7 @@ private struct FarmAtlas: View {
                 router.push(.daily)
             } label: {
                 VStack(spacing: 4) {
-                    Image(systemName: store.stamps.contains(store.today) ? "checkmark.seal.fill" : "calendar")
+                    Image(systemName: stamped ? "checkmark.seal.fill" : "calendar")
                         .foregroundStyle(Color.brass)
                         .font(.title2)
                         .accessibilityHidden(true)
@@ -166,7 +179,7 @@ private struct FarmAtlas: View {
                     RoundedRectangle(cornerRadius: 16).stroke(Color.brass.opacity(0.75))
                 }
             }
-            .accessibilityValue(store.stamps.contains(store.today) ? "Stamped" : "")
+            .accessibilityValue(stamped ? "Stamped" : "")
         }
     }
 

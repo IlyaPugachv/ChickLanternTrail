@@ -127,13 +127,15 @@ struct ChapterPage: View {
         VStack(spacing: 8) {
             Label(reason, systemImage: "lock.fill")
                 .font(.body.weight(.medium))
-            Button("Return to Map") {
+            Button {
                 selected = nil
                 router.replace(.map(nil))
+            } label: {
+                Text("Return to Map")
+                    .frame(minHeight: 44)
             }
             .font(.headline)
             .foregroundStyle(Color.brass)
-            .frame(minHeight: 44)
             .pipTarget("map")
             .id("return")
         }
@@ -218,6 +220,7 @@ struct ChapterPage: View {
         return Button {
             if available {
                 TrailFeedback.play(.tap)
+                router.repairBranch = code
                 router.push(.repair)
             } else if let level = yard(code + "1") {
                 inspect(level)

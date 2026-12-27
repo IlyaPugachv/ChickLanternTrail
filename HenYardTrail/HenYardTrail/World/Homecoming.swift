@@ -31,12 +31,12 @@ struct Homecoming: View {
                 VStack {
                     HStack {
                         Spacer()
-                        Button("Skip") {
-                            finish()
+                        Button(action: finish) {
+                            Text("Skip")
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 44)
                         }
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 18)
-                        .frame(minHeight: 44)
                         .nightPanel()
                     }
                     .padding()
@@ -140,20 +140,26 @@ struct Homecoming: View {
                 }
             }
             HStack(spacing: 24) {
-                Button("Map") {
+                Button {
                     router.home(to: .map(nil))
+                } label: {
+                    Text("Map")
+                        .frame(minWidth: 44, minHeight: 44)
                 }
-                .frame(minHeight: 44)
                 .pipTarget("sunrise.map")
-                Button("Daily Trail") {
+                Button {
                     router.home(to: .daily)
+                } label: {
+                    Text("Daily Trail")
+                        .frame(minHeight: 44)
                 }
-                .frame(minHeight: 44)
             }
             .font(.headline)
             .foregroundStyle(Color.brass)
-            Button(replaying ? "Back" : "Return Home", action: close)
-                .frame(minHeight: 44)
+            Button(action: close) {
+                Text(replaying ? "Back" : "Return Home")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
         }
         .multilineTextAlignment(.center)
         .disabled(store.saving)

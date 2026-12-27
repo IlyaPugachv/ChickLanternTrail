@@ -188,8 +188,11 @@ struct YardPreview: View {
                     .font(.callout.weight(.medium))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if store.needsRepair, level.chapterID == store.currentChapter?.id {
-                    TrailButton("Repair") { router.push(.repair) }
-                        .disabled(store.saving)
+                    TrailButton("Repair") {
+                        router.repairBranch = String(level.isSide ? level.node.suffix(1) : level.node.prefix(1))
+                        router.push(.repair)
+                    }
+                    .disabled(store.saving)
                 }
             } else {
                 if let reason = store.attempt(level)?.failure {
