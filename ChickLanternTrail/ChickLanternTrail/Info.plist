@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<key>FirebaseAppDelegateProxyEnabled</key>
+	<false/>
+	<key>TrailAdjustToken</key>
+	<string>a61m3h1xt3wg</string>
+	<key>FacebookAppID</key>
+	<string>1634997965859394</string>
+	<key>FacebookClientToken</key>
+	<string>ee0c91f80ad73dda7108a259efda4c3d</string>
+	<key>FacebookDisplayName</key>
+	<string>Chick Lantern Trail</string>
+	<key>FacebookAutoInitEnabled</key>
+	<false/>
+	<key>FacebookAutoLogAppEventsEnabled</key>
+	<false/>
+	<key>FacebookAdvertiserIDCollectionEnabled</key>
+	<false/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>fb1634997965859394</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSUserTrackingUsageDescription</key>
+	<string>With your permission, we share your device ID and ad interactions with advertising partners to measure installs and choose offers.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Use the camera to take a photo when you choose to upload one on an offer page.</string>
+	<key>UIStatusBarHidden</key>
+	<true/>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<false/>
+</dict>
+</plist>
