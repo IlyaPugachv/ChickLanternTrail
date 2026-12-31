@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The panel keeps the board in place. A low target can move the action
-/// panel to the top without moving the board under the player's finger.
 private struct YardPanel<Content: View>: View {
     @Environment(TrailRouter.self) private var router
     var top = false
@@ -31,7 +29,6 @@ private struct YardPanel<Content: View>: View {
             }
         }
         .accessibilityElement(children: .contain)
-        // Pip is drawn above the sheet, outside its accessibility subtree.
         .accessibilityAddTraits(router.tip == nil ? .isModal : [])
     }
 

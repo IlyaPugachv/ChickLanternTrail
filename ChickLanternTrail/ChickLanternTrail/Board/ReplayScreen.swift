@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Replay consumes the player's latest saved route. It deliberately never
-/// asks for a solution from the catalogue or writes an in-progress attempt.
 struct ReplayScreen: View {
     let yard: Yard
     let day: String?

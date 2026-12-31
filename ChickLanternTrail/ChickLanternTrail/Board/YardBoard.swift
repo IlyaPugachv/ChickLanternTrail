@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// A board has no progression side effects. An optional step handler makes
-/// the same surface interactive in a lesson or a live yard. A replay leaves
-/// that handler out and only moves its prefix.
 struct YardBoard: View {
     let yard: Yard
     let path: [Int]
@@ -253,8 +250,6 @@ struct YardBoard: View {
     }
 }
 
-/// One hole per marked tile, each inset from the next. With disjoint
-/// cutouts adjacent targets never cancel one another under even-odd fill.
 private struct BoardFocusMask: View {
     let grid: BoardGrid
     let cells: Set<Int>
@@ -307,7 +302,6 @@ private struct GroundTile: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: pitch, height: pitch)
-                // The painted stone has a transparent rim of about 5% per side.
                 .scaleEffect(1.075)
                 .brightness(blocked ? -0.29 : visited ? -0.19 : 0)
                 .saturation(visited || blocked ? 0.65 : 1)

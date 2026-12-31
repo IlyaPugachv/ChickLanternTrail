@@ -62,8 +62,6 @@ struct LanternOpening: View {
             let delta = max(0, now - before)
             elapsed += delta
             before = now
-            // Hold the final sweep until the archive arrives. If reading
-            // takes longer, finish from the current angle without rewinding.
             let limit = store.ready ? 1.0 : 0.78
             amount = min(limit, elapsed / target, amount + delta * 0.88)
             if store.ready && amount >= 0.78 && landingTurns == nil {

@@ -362,8 +362,6 @@ struct YardScreen: View {
         router.back()
     }
 
-    /// The gesture recognizer feeds cells one at a time, including cells
-    /// crossed between successive UIKit touch samples.
     private func advance(_ cell: Int, _ drag: Bool) -> Bool {
         guard canDraw else { return false }
         let firstWin = savedWin == nil
@@ -379,8 +377,6 @@ struct YardScreen: View {
         consecutiveRejections = 0
         lastMove += 1
 
-        // Winning moves replace the attempt with a win inside the store.
-        // Keep displaying that path until Play Again starts a fresh board.
         if attempt == nil, let completedTrail = savedWin {
             displayWin = completedTrail
             queueResult(won: true, first: firstWin)

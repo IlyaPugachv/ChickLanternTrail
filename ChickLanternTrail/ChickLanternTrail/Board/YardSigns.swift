@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// A mechanism can affect a whole tile, a seam between two tiles, or both.
-/// Only these drawing instructions use the current visit count. Movement
-/// legality stays in TrailRules.
 struct YardSigns: View {
     let rules: [YardRule]
     let path: [Int]

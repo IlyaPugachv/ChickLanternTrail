@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// Everything in the painting uses the original artist's coordinate system.
-/// The image in the catalog is exported at 2080×2600. One transform applies
-/// to the river, moving objects, animal feet and navigation targets.
 struct PaintingSpace {
     static let art = CGSize(width: 1122, height: 1402)
 
@@ -445,8 +442,6 @@ private struct RestoredObject: View {
         if part == .wheel {
             return time.truncatingRemainder(dividingBy: 12.5) * 360 / 12.5
         }
-        // A gust accelerates the sails and lets them coast to rest.
-        // Both the angle and angular speed agree across the loop boundary.
         let cycle = time.truncatingRemainder(dividingBy: 30)
         let wind = min(1, cycle / 24)
         return 360 * wind - 180 / .pi * sin(2 * .pi * wind)

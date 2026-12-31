@@ -6,8 +6,6 @@ struct FarmJourney {
     let destination: String
 }
 
-/// Both endpoints are measured in the same container as the painted scene.
-/// This also keeps the flight attached to its target during an iPad resize.
 struct TravellingEmblem: View {
     let image: String
     let start: CGRect

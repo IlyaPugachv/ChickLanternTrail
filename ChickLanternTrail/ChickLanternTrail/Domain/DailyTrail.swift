@@ -1,8 +1,5 @@
 import Foundation
 
-/// A Daily key is a civil day in the player's time zone when the card opens.
-/// Rebuild that day in UTC for arithmetic. DST and a change of time zone
-/// cannot shorten an already assigned challenge or change its seed.
 nonisolated struct TrailDay: Hashable, Codable, Sendable {
     let key: String
     let ordinal: Int
@@ -66,8 +63,6 @@ nonisolated struct TrailDay: Hashable, Codable, Sendable {
     }
 
     func choose(in yards: [Yard], progress: TrailProgress) -> DailyChallenge? {
-        // Keep catalogue order even on a B-first farm. Never sort saved
-        // dictionary keys, which would give a different puzzle of the day.
         var pool = yards.filter { progress.completed($0.id) }
         guard !pool.isEmpty else { return nil }
         if pool.count > 1, let yesterday,
@@ -81,8 +76,6 @@ nonisolated struct TrailDay: Hashable, Codable, Sendable {
 
     func seed(in yard: Yard) -> [Int]? {
         guard !yard.routes.isEmpty else { return nil }
-        // Swift integer division truncates toward zero. Removing the positive
-        // remainder first also gives floor(D/3) for dates before 2001.
         let remainder = modulo(ordinal, 3)
         let routeIndex = modulo((ordinal - remainder) / 3, yard.routes.count)
         let route = yard.routes[routeIndex]
@@ -107,8 +100,6 @@ extension TrailStore {
         })
     }
 
-    /// Opening a card pins a selection without affecting an active Daily
-    /// on another date. Replacement requires its own confirmed command.
     func prepareToday() {
         let key = today
         guard progress.dailyByDate[key] == nil,

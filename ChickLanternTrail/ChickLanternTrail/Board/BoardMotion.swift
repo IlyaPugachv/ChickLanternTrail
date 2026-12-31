@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// The store owns every accepted move. This short-lived interpolation is
-/// strictly visual. A new stroke can interrupt a hop without moving the bird
-/// through a wall or changing the state used for the next command.
 nonisolated struct BoardMotion {
     var cells: [Int] = []
     var departure: CGFloat = 0
@@ -164,8 +161,6 @@ struct YardActors: View {
     @ViewBuilder
     private func chickSprite(_ start: Int) -> some View {
         let collection = frame.motion.cells.firstIndex(of: start)
-        // On pickup, swap along the latest edge. Interpolating toward a
-        // moving target on the preceding edge cuts across corners.
         let followerIndex = max(0, CGFloat(collection ?? 0) - 1, frame.cursor - 1)
         let home = frame.grid.center(start)
         let following = frame.location(at: followerIndex)

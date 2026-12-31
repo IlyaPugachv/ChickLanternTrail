@@ -1,8 +1,5 @@
 import Foundation
 
-/// A move in either player-controlled mode runs through one command path.
-/// Practice and Replay operate on their own path in memory. They do not have
-/// a record here and cannot hand out rescues, stamps or victory effects.
 extension TrailStore {
     @discardableResult
     func step(_ cell: Int, in yard: Yard, day: String? = nil) -> String? {
@@ -85,8 +82,6 @@ extension TrailStore {
         _ board: Yard,
         day: String?
     ) -> (record: TrailRecord, seed: [Int])? {
-        // Match the catalogue value as well as its ID. A lesson can use the
-        // same grid as a campaign yard with a temporary chick or gate.
         guard onboardingComplete, yard(board.id) == board,
               isOpen(board),
               let record = progress.record(for: board, day: day) else {

@@ -36,8 +36,6 @@ nonisolated struct TrailAttempt: Codable, Hashable, Sendable {
     }
 
     mutating func undo(now: Date, revision: Int) {
-        // Scores count actions, not the current path length. Reaching the
-        // seed by undoing every step does not create another attempt.
         path.removeLast()
         status = .active
         failure = nil
@@ -54,8 +52,6 @@ nonisolated struct TrailWin: Codable, Hashable, Sendable {
     let lastAt: Date
 }
 
-/// One entry per campaign yard. A previously completed yard can also have
-/// its own unfinished replay. Restart never removes that earlier success.
 nonisolated struct TrailRecord: Codable, Hashable, Sendable {
     var attempts = 0
     var win: TrailWin?
@@ -114,8 +110,6 @@ nonisolated struct TrailProgress: Codable, Hashable, Sendable {
         )
     }
 
-    /// Campaign and Daily share the exact same move handling. Only this
-    /// projection distinguishes their ownership of stats and saved routes.
     mutating func save(_ record: TrailRecord, for yard: Yard, day: String?) {
         guard let day else {
             let firstVictory = !completed(yard.id) && record.win != nil

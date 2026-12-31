@@ -55,9 +55,6 @@ nonisolated struct Yard: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-/// The same encoding is used by the bundled solution list and by Pip.
-/// A saved route uses cell coordinates, so it remains independent of the order
-/// of the solutions in the catalogue.
 nonisolated enum TrailDirection: Character, CaseIterable, Sendable {
     case up = "U"
     case down = "D"

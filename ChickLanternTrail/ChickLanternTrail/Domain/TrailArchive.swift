@@ -8,9 +8,6 @@ nonisolated enum TrailOpening: Sendable {
     case damaged(TrailCatalog)
 }
 
-/// There is one owner of disk operations. Its synchronous I/O deliberately
-/// runs in the archive actor, outside the UI actor. No detached write can
-/// race another write or the replacement of the save during a reset.
 actor TrailArchive {
     private nonisolated struct Header: Codable, Hashable, Sendable {
         let schemaVersion: Int
@@ -23,9 +20,6 @@ actor TrailArchive {
     func open() async -> TrailOpening {
         let token = UUID()
         opening = token
-        // Catalogue validation is independent of the user document. Use
-        // structured concurrency so that cancelling a launch leaves no work
-        // which can later replace the live session.
         async let bundled = Self.loadCatalog()
         let document: Data?
         do {
@@ -99,7 +93,6 @@ actor TrailArchive {
         let location = try saveURL()
         if let data = try readIfPresent(at: location) { return data }
 
-        // Adopt an existing farm once, without overwriting a newer save.
         let legacy = location.deletingLastPathComponent().appendingPathComponent("HenYardTrail.json")
         guard let data = try readIfPresent(at: legacy) else { return nil }
         try FileManager.default.moveItem(at: legacy, to: location)
@@ -110,8 +103,6 @@ actor TrailArchive {
         do {
             return try Data(contentsOf: location)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            // File existence checks also return false for some permission
-            // errors. Only an explicit no-such-file read starts a new farm.
             return nil
         }
     }

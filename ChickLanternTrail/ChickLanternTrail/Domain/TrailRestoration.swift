@@ -1,8 +1,5 @@
 import Foundation
 
-/// Checks a decoded save before any view can consume it. Corrupt records
-/// fail the whole read. Recovery is an explicit user decision, never a
-/// partial repair that can erase old attempts or unlock new chapters.
 nonisolated struct TrailRestoration: Sendable {
     private let state: TrailProgress
     private let chapters: [Chapter]
@@ -72,8 +69,6 @@ nonisolated struct TrailRestoration: Sendable {
 
     private func validDaily() -> Bool {
         for (key, challenge) in state.dailyByDate {
-            // Validate the pinned ID and seed, never rebuild the historical
-            // pool using today's completed yards. It may have grown since.
             guard let day = TrailDay(key: key),
                   let yard = yards[challenge.yardID],
                   state.completed(yard.id),
@@ -106,8 +101,6 @@ nonisolated struct TrailRestoration: Sendable {
         win: TrailWin?,
         attempt: TrailAttempt?
     ) -> Bool {
-        // A dropped attempt can leave a positive counter and no records.
-        // An unfinished replay and a victory require at least two attempts.
         let minimum = (win == nil ? 0 : 1) + (attempt == nil ? 0 : 1)
         return count >= minimum && count <= state.revision
     }
@@ -131,8 +124,6 @@ nonisolated struct TrailRestoration: Sendable {
     }
 
     private func validWin(_ win: TrailWin, in yard: Yard, seed: [Int]) -> Bool {
-        // Dates are wall clock values. A player may set the clock back or
-        // travel, so chronological order must not invalidate a legal path.
         win.undoCount >= 0
             && win.undoCount <= state.revision
             && win.path.starts(with: seed)

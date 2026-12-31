@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @Environment(TrailStore.self) private var store
@@ -10,6 +11,11 @@ struct ContentView: View {
     @State private var retrying = false
     @State private var confirmReset = false
     @State private var confirmDiscard = false
+
+    private var orientations: UIInterfaceOrientationMask {
+        guard launch.showingPage else { return .portrait }
+        return launch.showingOffer ? .all : .allButUpsideDown
+    }
 
     var body: some View {
         ZStack {
@@ -33,6 +39,9 @@ struct ContentView: View {
         .tint(Color.brass)
         .preferredColorScheme(.dark)
         .statusBarHidden()
+        .onChange(of: orientations, initial: true) { _, value in
+            TrailAppDelegate.setOrientations(value)
+        }
         .animation(.easeInOut(duration: 0.21), value: store.saveError)
         .animation(.easeOut(duration: quiet ? 0.16 : 0.36), value: launch.stage == .opening)
         .animation(.easeOut(duration: quiet ? 0.16 : 0.31), value: store.onboardingComplete)
@@ -187,15 +196,20 @@ private struct TrailReadingRoom: View {
 
     var body: some View {
         let offer = launch.showingOffer
-        let online = launch.online == true
-        let connection = TrailConnection(online: online, recovery: launch.recovery, active: launch.active)
         ZStack {
             (offer ? Color.black : Color.ink).ignoresSafeArea()
-            TrailBrowser(document: launch.document, connection: connection, report: launch.receive)
-                .ignoresSafeArea(.container, edges: offer ? [] : .all)
+            switch launch.document {
+            case .offer(let url):
+                TrailBrowser(url: url, active: launch.active, report: launch.receive)
+            case .guide(let html):
+                TrailGuideBrowser(html: html, active: launch.active, report: launch.receive)
+                    .ignoresSafeArea(.container)
+            case .waiting:
+                EmptyView()
+            }
             if offer {
-                if !online || launch.interrupted {
-                    Text(online ? "The page was interrupted." : "Connection lost. You can return to the farm.")
+                if !launch.online {
+                    Text("Connection lost. You can return to the farm.")
                         .font(.subheadline.weight(.medium))
                         .multilineTextAlignment(.center)
                         .padding(12)
@@ -203,8 +217,6 @@ private struct TrailReadingRoom: View {
                         .padding()
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .allowsHitTesting(false)
-                } else if !launch.offerCommitted {
-                    ProgressView().tint(Color.brass)
                 }
             } else if launch.guide == .loading {
                 ProgressView("Opening the trail guide…").tint(Color.brass)

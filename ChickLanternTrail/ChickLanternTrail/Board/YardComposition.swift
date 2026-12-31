@@ -46,8 +46,6 @@ struct YardBackdrop: View {
     }
 }
 
-/// Keep gestures on the square distinct from scrolling the edge of a
-/// compact window. When height permits, the scroll view remains disabled.
 struct YardComposition<Header: View, Ribbon: View, Surface: View, Footer: View>: View {
     let size: Int
     let expanded: Bool
@@ -73,7 +71,6 @@ struct YardComposition<Header: View, Ribbon: View, Surface: View, Footer: View>:
 
     private func vertical(width: CGFloat, height: CGFloat) -> some View {
         let compact = height < 660 || type.isAccessibilitySize
-        // The outermost 16 pt belong to the navigation edge gesture.
         let maxWidth = min(620, width - 32)
         let minimum = min(maxWidth, CGFloat(size) * 44)
         let smallBoardCap: CGFloat = size == 3 && width < 600 ? 330 : 620

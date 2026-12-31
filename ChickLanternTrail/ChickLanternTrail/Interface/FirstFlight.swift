@@ -1,8 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// The first lesson remembers its page. Each practice trail starts from that
-/// page's original prefix, including when revisiting the lesson from Settings.
 struct FirstFlight: View {
     let repeating: Bool
 
@@ -578,8 +576,6 @@ private struct FlightGuide: View {
     }
 }
 
-/// A punched-out mask follows actual board geometry. The bird and all
-/// ornament are outside the hit-testing surface, including during a drag.
 private struct FlightSpotlight: View {
     let target: Int
     let side: CGFloat

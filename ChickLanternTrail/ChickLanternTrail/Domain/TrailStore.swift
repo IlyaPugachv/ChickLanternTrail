@@ -76,8 +76,6 @@ final class TrailStore {
         }
     }
 
-    // MARK: - Opening the local farm
-
     func load() async {
         guard !ready, !saving, saveError == nil else { return }
         let request = UUID()
@@ -93,8 +91,6 @@ final class TrailStore {
             install(catalog)
             useSavedState(saved)
         case .damaged(let catalog):
-            // Only confirmed corruption allows a reset at startup. The
-            // original file is untouched until a destructive confirmation.
             install(catalog)
             loadError = "Your saved progress could not be loaded."
             canReset = true
@@ -131,8 +127,6 @@ final class TrailStore {
         ready = true
     }
 
-    // MARK: - Serial mutation and persistence
-
     var acceptsChanges: Bool {
         ready && saveError == nil && resetCandidate == nil
     }
@@ -141,10 +135,6 @@ final class TrailStore {
         latestRevision + 1
     }
 
-    /// The gesture recognizer observes each accepted cell immediately. The
-    /// queue preserves that order even when several cells arrive in one
-    /// frame. A result stays behind its own write barrier, independent of
-    /// later preference or tutorial writes.
     func commit(result: Bool = false, change: (inout TrailProgress) -> Void) {
         guard acceptsChanges else { return }
         var state = progress
@@ -174,7 +164,6 @@ final class TrailStore {
             let resetting = resetCandidate != nil
             do {
                 try await archive.write(state, replacingDamagedFile: resetting && !ready)
-                // Keep the lesson bookmark until completion or reset is durable.
                 if resetting || (state.onboardingComplete && !lastSaved.onboardingComplete) {
                     UserDefaults.standard.removeObject(forKey: Self.firstFlightStepKey)
                 }
@@ -188,8 +177,6 @@ final class TrailStore {
                     }
                 }
             } catch {
-                // All queued changes are represented in the most recent
-                // complete snapshot. Freeze the input before trying again.
                 pendingWrites.removeAll()
                 saveError = resetting
                     ? "Data could not be reset. Please try again."
@@ -205,8 +192,6 @@ final class TrailStore {
         enqueue(resetCandidate ?? progress)
     }
 
-    /// Called only after the user confirms losing the changes since the
-    /// last successful write. A discarded revision is never reused.
     func discardChanges() {
         guard saveError != nil, !saving else { return }
         resetCandidate = nil
@@ -216,8 +201,6 @@ final class TrailStore {
         saveError = nil
     }
 
-    /// Entered after the Reset All Data confirmation. Until the replacement
-    /// is durable the previous UI, settings and progress remain intact.
     func reset() {
         guard canReset, !saving, saveError == nil, catalog != nil else { return }
         openingRequest = nil

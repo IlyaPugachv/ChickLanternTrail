@@ -1,7 +1,5 @@
 import Foundation
 
-/// Derive every unlock from a winning record or an explicit repair. Map,
-/// restoration and the Play button all use these same dependency checks.
 nonisolated extension TrailProgress {
     func isOpen(_ yard: Yard, chapters: [Chapter]) -> Bool {
         let chapterID = yard.chapterID
@@ -54,8 +52,6 @@ nonisolated extension TrailProgress {
         }
     }
 
-    /// The two repairs are separate commitments. Beating the first branch
-    /// makes the second repair available, but doesn't install the part.
     func mayRepair(_ chapterID: String) -> Bool {
         guard completed(chapterID + "-I4") else { return false }
         let installed = repairs(chapterID)

@@ -23,8 +23,6 @@ struct RestorationScreen: View {
     private var part: FarmPart? { requested ?? choice ?? available.first }
     private var active: Bool { scene == .active && router.top == .repair }
 
-    /// The store immediately shows its new in-memory selection. Wait for its
-    /// write to settle before presenting the repair as a finished change.
     private var savedPart: FarmPart? {
         guard active, !store.saving, store.saveError == nil, !finished,
               let requested, installed.contains(requested.branch) else { return nil }
@@ -330,8 +328,6 @@ struct RestorationScreen: View {
     }
 }
 
-/// Keep scene coordinates and the tappable sockets on the same transform.
-/// If two sockets cannot fit, keep the selected one above the choices.
 private struct RepairPainting: View {
     @Environment(TrailStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -445,8 +441,6 @@ private struct RepairPainting: View {
     }
 }
 
-/// A three-tile teaching strip. The numbers come from the first yard on
-/// the branch. Its local cursor never opens or changes a game session.
 private struct RepairLesson: View {
     @Environment(TrailRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -606,7 +600,6 @@ private struct RepairLesson: View {
         }
     }
 
-    /// Keep the flag interval visible instead of implying adjacent flags.
     private var flagInterval: some View {
         HStack(spacing: 7) {
             Image(systemName: "flag.fill")

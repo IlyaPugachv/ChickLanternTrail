@@ -138,8 +138,6 @@ enum TrailFeedback {
     }
 }
 
-// One consumer owns the players for the app's lifetime. Session activation,
-// playback and stops stay ordered without blocking touch or haptic feedback.
 nonisolated private enum TrailAudio: Sendable {
     case prepare([String])
     case play(String, Float)

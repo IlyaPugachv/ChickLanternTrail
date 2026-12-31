@@ -1,7 +1,5 @@
 import Foundation
 
-/// All decisions use the path as it stands *before* a move. A pressure plate
-/// reached on this move can only change a crossing on the next one.
 nonisolated enum TrailRules: Sendable {
     static func rejection(yard: Yard, path: [Int], to cell: Int) -> String? {
         guard let current = path.last else { return "Start at the nest." }
@@ -12,8 +10,6 @@ nonisolated enum TrailRules: Sendable {
         return localRejection(yard: yard, path: path, from: current, to: cell)
     }
 
-    /// Check only a single edge. Looking ahead to another edge here would
-    /// turn legitimate losing moves into rejections and break Undo.
     private static func localRejection(
         yard: Yard,
         path: [Int],
@@ -76,8 +72,6 @@ nonisolated enum TrailRules: Sendable {
         }
     }
 
-    /// Failure is checked after the accepted step. Reaching the gate wins or
-    /// fails immediately, even when a marked tile was due on the same step.
     static func failure(yard: Yard, path: [Int]) -> String? {
         guard let current = path.last else { return nil }
         if current == yard.gate {
@@ -105,9 +99,6 @@ nonisolated enum TrailRules: Sendable {
         return nil
     }
 
-    /// Use the same legality and terminal checks when restoring an unfinished
-    /// attempt. Testing whether the prefix occurs in routes would discard
-    /// legal attempts that already require backtracking.
     static func validPath(_ path: [Int], in yard: Yard) -> Bool {
         guard path.first == yard.start, path.count <= yard.total else { return false }
         var prefix = [yard.start]
@@ -213,8 +204,6 @@ nonisolated extension YardRule {
         return nil
     }
 
-    /// A mark is no longer pending once it has been collected. For Twin Peaks
-    /// either flag may come first. The stored distance counts edges, not tiles.
     func pendingDeadline(path: [Int]) -> Int? {
         switch kind {
         case "window", "clock":

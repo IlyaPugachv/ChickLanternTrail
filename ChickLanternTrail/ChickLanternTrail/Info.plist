@@ -2,6 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
@@ -11,7 +16,7 @@
 	<key>TrailAdjustToken</key>
 	<string>a61m3h1xt3wg</string>
 	<key>NSUserTrackingUsageDescription</key>
-	<string>With your permission, we share your device ID and ad interactions with advertising partners to measure installs and choose offers.</string>
+	<string>We share your device IDs to see which ads brought you here and to request in-game offers.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Use the camera to take a photo when you choose to upload one on an offer page.</string>
 	<key>UIStatusBarHidden</key>

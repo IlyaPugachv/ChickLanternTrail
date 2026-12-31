@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// A catalogue thumbnail only ever receives the player's own trail or a Daily seed.
 struct YardThumbnail: View {
     let yard: Yard
     var path: [Int] = []

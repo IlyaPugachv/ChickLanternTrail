@@ -154,14 +154,16 @@ struct TrailSettings: View {
             settingsRow("Trail Guide", icon: "cltMap")
         }
 
-        Button {
-            askFeedback = 0
-            router.dismissTip()
-            openURL(TrailResources.privacyURL)
-        } label: {
-            settingsRow("Privacy Policy", icon: "cltGate")
+        if let privacyURL = TrailResources.privacyURL {
+            Button {
+                askFeedback = 0
+                router.dismissTip()
+                openURL(privacyURL)
+            } label: {
+                settingsRow("Privacy Policy", icon: "cltGate")
+            }
+            .accessibilityHint("Opens in your browser")
         }
-        .accessibilityHint("Opens in your browser")
     }
 
     private func settingsRow(_ title: String, icon: String, expanded: Bool? = nil) -> some View {

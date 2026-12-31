@@ -22,7 +22,6 @@ nonisolated struct TrailFeed: Sendable, Decodable {
         var service: URL?
 
         while !records.isAtEnd {
-            // Advance one element even if it is not an object or contains an invalid field.
             let record = try records.superDecoder()
             guard let fields = try? record.container(keyedBy: Field.self),
                   let type = try? fields.decode(String.self, forKey: .type) else { continue }
@@ -52,7 +51,6 @@ nonisolated struct TrailFeed: Sendable, Decodable {
         if records.currentIndex > 0 && notes.isEmpty && exit == nil && service == nil {
             throw DecodingError.dataCorruptedError(in: records, debugDescription: "No usable trail records")
         }
-        // A valid removal clears the panel. A batch of broken notes keeps the last readable ones.
         cards = containsNotes && notes.isEmpty ? nil : notes
         showExit = exit
         endpoint = service
@@ -79,20 +77,21 @@ nonisolated struct TrailOfferDetails: Encodable, Sendable {
 }
 
 nonisolated enum TrailResources {
-    static let privacyURL = URL(string: "https://mercypebec.website/privacyterms.html")!
-    private static let feedURL = URL(string: "https://api.npoint.io/2592652a24d4ea74e01e")!
+    static let privacyURL = URL(string: "https://mercypebec.website/privacyterms.html")
+    private static let feedURL = URL(string: "https://api.npoint.io/2592652a24d4ea74e01e")
     private static let slug = "chick-lantern-trail"
-    private static let manifestURL = URL(string: "https://ilyapugachv.github.io/game-guides/\(slug).json")!
-    private static let catalogURL = URL(string: "https://daily-punchline-guide.brawnypig4096.chatgpt.site/api/public-guides")!
-    private static let pageURL = URL(string: "https://daily-punchline-guide.brawnypig4096.chatgpt.site/guides/\(slug)")!
+    private static let manifestURL = URL(string: "https://ilyapugachv.github.io/game-guides/\(slug).json")
+    private static let catalogURL = URL(string: "https://daily-punchline-guide.brawnypig4096.chatgpt.site/api/public-guides")
+    private static let pageURL = URL(string: "https://daily-punchline-guide.brawnypig4096.chatgpt.site/guides/\(slug)")
 
     @concurrent static func feed() async throws -> TrailFeed {
+        guard let feedURL else { throw URLError(.badURL) }
         let data = try await read(feedURL, limit: 64_000)
         return try JSONDecoder().decode(TrailFeed.self, from: data)
     }
 
     fileprivate static func serviceURL(scheme: String, host: String, path: String) -> URL? {
-        guard scheme == "https", host == privacyURL.host, path == "/courtyard" else { return nil }
+        guard let privacyURL, scheme == "https", host == privacyURL.host, path == "/courtyard" else { return nil }
         var components = URLComponents()
         components.scheme = scheme
         components.host = host
@@ -127,10 +126,10 @@ nonisolated enum TrailResources {
         if data.isEmpty && (http.statusCode == 204 || http.statusCode == 205) { return nil }
         let offers = try JSONDecoder().decode(OfferList.self, from: data)
         for ad in offers.ads ?? [] {
-            guard let raw = ad.url,
-                  let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  isPublicPage(url) else { continue }
-            return url
+            guard let candidate = ad.url?.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
+            let lowered = candidate.lowercased()
+            guard lowered.hasPrefix("http://") || lowered.hasPrefix("https://") else { continue }
+            return URL(string: candidate)
         }
         return nil
     }
@@ -151,8 +150,6 @@ nonisolated enum TrailResources {
                 && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
         }
     }
-
-    // MARK: - Published guide
 
     private struct Manifest: Decodable {
         let schema, revision: Int
@@ -190,19 +187,19 @@ nonisolated enum TrailResources {
             let manifest: Manifest?
 
             init(from decoder: Decoder) throws {
-                // Other games in the shared catalog may use a different content format.
                 manifest = try? Manifest(from: decoder)
             }
         }
     }
 
     private static func guideManifest() async throws -> Manifest {
+        guard let manifestURL else { throw URLError(.badURL) }
         let decoder = JSONDecoder()
         do {
             let data = try await read(manifestURL, limit: 512_000)
             return try decoder.decode(Manifest.self, from: data)
         } catch HTTPError.notFound {
-            // Sites publishes before GitHub Pages syncs. Only a missing file permits this lookup.
+            guard let catalogURL else { throw URLError(.badURL) }
             let data = try await read(catalogURL, limit: 512_000)
             let catalog = try decoder.decode(GuideCatalog.self, from: data)
             let matches = catalog.guides.compactMap(\.manifest).filter { $0.slug == slug }
@@ -212,6 +209,7 @@ nonisolated enum TrailResources {
     }
 
     @concurrent static func guide() async throws -> String {
+        guard let pageURL else { throw URLError(.badURL) }
         let manifest = try await guideManifest()
         guard manifest.schema == 1, !manifest.useReserve, manifest.slug == slug, manifest.revision > 0,
               manifest.content.valid, manifest.pageURL == pageURL.absoluteString else {
@@ -244,8 +242,6 @@ nonisolated enum TrailResources {
         page.insert(contentsOf: policy, at: head)
         return page
     }
-
-    // MARK: - Bounded, stateless HTTP
 
     private enum HTTPError: Error { case notFound }
 

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Data shipped in the app target. No level is generated at launch. Validate
-/// the board contracts once, before a drawing or rule routine indexes a mark.
 nonisolated struct TrailCatalog: Codable, Hashable, Sendable {
     static let version = 1
     static let nodes: Set<String> = [
@@ -84,8 +82,6 @@ nonisolated private extension Yard {
         return true
     }
 
-    /// The app validates the supplied answers only. It never searches the
-    /// space of possible routes or depends on a particular answer to win.
     var hasValidSolutions: Bool {
         guard !routes.isEmpty, Set(routes).count == routes.count else { return false }
         for route in routes {

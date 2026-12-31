@@ -11,14 +11,6 @@ final class TrailLaunch {
     private static let offerRequestEnabled: Bool = {
         #warning("Restore the seven-day offer delay after testing, before submitting for App Review.")
         return true
-
-        /*
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        guard let start = calendar.date(from: DateComponents(year: 2026, month: 12, day: 30)),
-              let date = calendar.date(byAdding: .day, value: 7, to: start) else { return false }
-        return Date.now >= date
-        */
     }()
 
     private static let exitKey = "trail.courtyard.showExit"
@@ -26,16 +18,14 @@ final class TrailLaunch {
     private(set) var cards: [TrailCard] = []
     private(set) var document = TrailDocument.waiting
     private(set) var guide = GuideState.loading
-    private(set) var offerCommitted = false
-    private(set) var interrupted = false
+    private var popupPresented = false
     private(set) var showExit = UserDefaults.standard.object(forKey: TrailLaunch.exitKey) as? Bool ?? true
     private(set) var active = false
     private(set) var online = true
-    private(set) var recovery = 0
 
     var showingPage: Bool { stage == .startPage || stage == .settingsGuide }
     var needsCloseButton: Bool {
-        !showingOffer || showExit || !online || interrupted
+        !showingOffer || (!popupPresented && (showExit || !online))
     }
     var showingOffer: Bool {
         if case .offer = document { return true }
@@ -143,8 +133,6 @@ final class TrailLaunch {
         }
     }
 
-    // A feed request belongs to the home content as well as the current page.
-    // Keep an in-flight read when the player leaves, never its navigation decision.
     @discardableResult private func refreshFeed() -> Task<TrailFeed?, Never> {
         if let feedTask { return feedTask }
         let task = Task<TrailFeed?, Never> {
@@ -176,7 +164,6 @@ final class TrailLaunch {
             }
             startTimer(until: deadline)
         }
-        // ATT may take longer than the GET. Reuse its completed result for this connection.
         let feed = launchFeed ?? refreshFeed()
         selection = Task {
             guard let endpoint = await feed.value?.endpoint, !Task.isCancelled else {
@@ -258,8 +245,7 @@ final class TrailLaunch {
         if let offer, online, let deadline, ContinuousClock.now < deadline {
             stopGuide()
             document = .offer(offer)
-            offerCommitted = false
-            interrupted = false
+            popupPresented = false
         } else if document == .waiting && guideTask == nil {
             loadGuide()
         }
@@ -316,18 +302,9 @@ final class TrailLaunch {
         case .guideFailed:
             guard case .guide = document else { return }
             failGuide()
-        case .offerFailed where showingOffer && !offerCommitted:
-            loadGuide()
-        case .offerCommitted where showingOffer:
-            offerCommitted = true
-        case .forceExit where showingOffer:
-            interrupted = true
-        case .recovered where showingOffer:
-            interrupted = false
-        case .close:
-            close()
-        default:
-            break
+        case .popup(let presented):
+            guard showingOffer else { return }
+            popupPresented = presented
         }
     }
 
@@ -339,8 +316,7 @@ final class TrailLaunch {
         launchFeed = nil
         document = .waiting
         needsRecovery = false
-        offerCommitted = false
-        interrupted = false
+        popupPresented = false
         deadline = nil
     }
 
@@ -356,7 +332,6 @@ final class TrailLaunch {
             if stage == .opening { decisionReady = true }
             if showingPage && !showingOffer && guide == .loading { failGuide() }
         } else {
-            recovery += 1
             needsRecovery = true
             if stage == .opening { decisionReady = false }
         }

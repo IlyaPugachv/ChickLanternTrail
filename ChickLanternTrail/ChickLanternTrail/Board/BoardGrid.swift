@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The painted tile, centre hit-box, accessible frame and route all share the
-/// same pitch. Cell numbers use the catalogue's one-based row / column code.
 nonisolated struct BoardGrid {
     let count: Int
     let side: CGFloat
@@ -44,9 +42,6 @@ nonisolated struct BoardGrid {
         return (Int(point.y / pitch) + 1) * 10 + Int(point.x / pitch) + 1
     }
 
-    /// Intersect the actual stroke with the central 70% of each tile. A finger
-    /// jumping across three rows in one update must still visit each square.
-    /// A diagonal grazing a corner is never rounded into a free extra turn.
     func crossed(from a: CGPoint, to b: CGPoint) -> [Int] {
         guard a != b else { return [] }
         var entries = [(cell: Int, time: CGFloat)]()
@@ -115,8 +110,6 @@ struct YardInputLayer: View {
                 drag?.stopped = true
             }
             .onChange(of: current) { _, newCell in
-                // Undo can also be activated by a second finger or VoiceOver.
-                // Its new position isn't part of the current sampled stroke.
                 if let position = drag?.position, newCell != position {
                     drag?.stopped = true
                 }
@@ -155,8 +148,6 @@ struct YardInputLayer: View {
         if grid.cell(at: input.location) == nil {
             stroke.stopped = true
         }
-        // Keep the entire stroke before the threshold for the first central
-        // hit-box crossing. This matters when starting near a tile edge.
         if stroke.tracing { stroke.previous = input.location }
     }
 }

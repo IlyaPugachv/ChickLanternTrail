@@ -18,7 +18,6 @@ struct LocalDayRefresh: ViewModifier {
             }
             .task(id: midnight) {
                 guard let midnight else { return }
-                // System day-change notifications can arrive after the local day has ended.
                 while midnight > Date() {
                     do {
                         try await Task.sleep(for: .seconds(midnight.timeIntervalSinceNow))

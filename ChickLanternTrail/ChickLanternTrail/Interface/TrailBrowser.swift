@@ -8,22 +8,17 @@ enum TrailDocument: Equatable {
     case offer(URL)
 }
 
-struct TrailConnection: Equatable {
-    let online: Bool
-    let recovery: Int
-    let active: Bool
-}
-
 enum TrailBrowserEvent {
-    case guideReady, guideFailed, offerFailed, offerCommitted, forceExit, recovered, close
+    case guideReady, guideFailed
+    case popup(Bool)
 }
 
 struct TrailBrowser: UIViewRepresentable {
-    let document: TrailDocument
-    let connection: TrailConnection
+    let url: URL
+    let active: Bool
     let report: (TrailBrowserEvent) -> Void
 
-    private static let cleanup = Task { @MainActor in
+    @MainActor static func prepareStorage() async {
         var caches: Set<String> = [
             WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
             WKWebsiteDataTypeFetchCache, WKWebsiteDataTypeServiceWorkerRegistrations
@@ -32,645 +27,594 @@ struct TrailBrowser: UIViewRepresentable {
         await WKWebsiteDataStore.default().removeData(ofTypes: caches, modifiedSince: .distantPast)
     }
 
-    @MainActor static func prepareStorage() async {
-        await cleanup.value
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
     }
 
-    @MainActor final class Coordinator {
-        let browser: WKWebView
-        fileprivate var session: TrailPageSession?
+    func makeUIView(context: Context) -> WKWebView {
+        let settings = WKWebViewConfiguration()
+        settings.userContentController = WKUserContentController()
+        settings.allowsInlineMediaPlayback = true
+        settings.mediaTypesRequiringUserActionForPlayback = []
+        settings.websiteDataStore = .default()
+        settings.defaultWebpagePreferences.preferredContentMode = .mobile
+        settings.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        init() {
-            let config = WKWebViewConfiguration()
-            config.websiteDataStore = .default()
-            config.allowsInlineMediaPlayback = true
-            config.defaultWebpagePreferences.preferredContentMode = .mobile
-            config.defaultWebpagePreferences.allowsContentJavaScript = false
-            config.preferences.javaScriptCanOpenWindowsAutomatically = false
-            browser = WKWebView(frame: .zero, configuration: config)
-            browser.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            browser.isHidden = true
-        }
+        let surface = WKWebView(frame: .zero, configuration: settings)
+        surface.allowsLinkPreview = true
+        surface.scrollView.bounces = true
+        surface.scrollView.isScrollEnabled = true
+        surface.allowsBackForwardNavigationGestures = true
+
+        #if DEBUG
+        surface.isInspectable = true
+        #endif
+
+        context.coordinator.attach(surface)
+        return surface
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        container.addSubview(context.coordinator.browser)
-        return container
+    func updateUIView(_ surface: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.loadPendingIfReady()
     }
 
-    func updateUIView(_ container: UIView, context: Context) {
-        let coordinator = context.coordinator
-        if let current = coordinator.session, current.document == document {
-            current.report = report
-            current.update(connection)
-            return
-        }
-
-        // A new delegate owns each document. Keep the same web view and discard old callbacks.
-        coordinator.session?.stop()
-        coordinator.session = nil
-        guard document != .waiting else { return }
-        let session = TrailPageSession(coordinator.browser, document: document, connection: connection, report: report)
-        coordinator.session = session
-        session.begin()
+    static func dismantleUIView(_ surface: WKWebView, coordinator: Coordinator) {
+        coordinator.detach()
     }
 
-    static func dismantleUIView(_ container: UIView, coordinator: Coordinator) {
-        coordinator.session?.stop()
-        coordinator.session = nil
-    }
-}
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
+        var parent: TrailBrowser
+        private weak var surface: WKWebView?
+        private var auxiliary: WKWebView?
+        private weak var auxiliaryCloseButton: UIButton?
+        private var isAgentReady = false
+        private var loadedURL: URL?
 
-@MainActor
-private final class TrailPageSession: NSObject, WKNavigationDelegate {
-    @MainActor private final class Window {
-        let view: WKWebView
-        var navigation: WKNavigation?
-        var expectedURL: URL?
-        var committed = false
-        var failed = false
-        var failedCurrentNavigation = false
-        var nextGET: URL?
-        var currentGET: URL?
-        var generation = 0
-        var interrupted: (navigation: WKNavigation, url: URL)?
-
-        init(_ view: WKWebView) {
-            self.view = view
+        init(_ parent: TrailBrowser) {
+            self.parent = parent
         }
 
-        func stop() {
+        func attach(_ surface: WKWebView) {
+            self.surface = surface
+            surface.navigationDelegate = self
+            surface.uiDelegate = self
+            if let blank = URL(string: "about:blank") {
+                surface.load(URLRequest(url: blank))
+            } else {
+                isAgentReady = true
+                loadPendingIfReady()
+            }
+        }
+
+        func detach() {
+            removeAuxiliary()
+            if let surface { stop(surface) }
+            surface = nil
+        }
+
+        private func stop(_ view: WKWebView) {
             view.navigationDelegate = nil
             view.uiDelegate = nil
             view.stopLoading()
             view.pauseAllMediaPlayback(completionHandler: nil)
             view.closeAllMediaPresentations(completionHandler: nil)
             view.setCameraCaptureState(.none, completionHandler: nil)
-            view.isHidden = true
         }
-    }
 
-    let document: TrailDocument
-    var report: (TrailBrowserEvent) -> Void
-    private var connection: TrailConnection
-    private let main: Window
-    private var popup: Window?
-    private var visible: Window { popup ?? main }
-    private var forwardSwipe: UIScreenEdgePanGestureRecognizer?
-    private var stopped = false
-    private var failureReport: Task<Void, Never>?
-    private var readyToLoad = false
-    private var alert: UIAlertController?
-    private var answer: ((Bool, String?) -> Void)?
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+            guard webView === surface, isAgentReady == false else { return }
 
-    private var isOffer: Bool {
-        if case .offer = document { return true }
-        return false
-    }
+            webView.evaluateJavaScript("navigator.userAgent") { [weak self, weak webView] result, error in
+                guard let self, let webView, webView === self.surface else { return }
 
-    init(_ view: WKWebView, document: TrailDocument, connection: TrailConnection,
-         report: @escaping (TrailBrowserEvent) -> Void) {
-        self.document = document
-        self.connection = connection
-        self.report = report
-        main = Window(view)
-        super.init()
-    }
+                if error == nil,
+                   let base = result as? String,
+                   base.isEmpty == false {
+                    webView.customUserAgent = Self.safariAgent(from: base)
+                }
 
-    func begin() {
-        let view = main.view
-        view.navigationDelegate = self
-        view.uiDelegate = self
-        view.allowsLinkPreview = isOffer
-        view.allowsBackForwardNavigationGestures = false
-        view.scrollView.contentInsetAdjustmentBehavior = isOffer ? .automatic : .never
-        view.isOpaque = isOffer
-        view.backgroundColor = isOffer ? .black : .clear
-        view.underPageBackgroundColor = view.backgroundColor
-        Task { [weak self] in
-            await TrailBrowser.prepareStorage()
-            guard let self, !stopped else { return }
-            readyToLoad = true
-            loadIfActive()
+                self.isAgentReady = true
+                self.loadPendingIfReady()
+            }
         }
-    }
 
-    private func loadIfActive() {
-        guard readyToLoad, connection.active else { return }
-        readyToLoad = false
-        switch document {
-        case .waiting:
-            return
-        case .guide(let html):
-            main.navigation = main.view.loadHTMLString(html, baseURL: nil)
-        case .offer(let url):
-            guard connection.online, TrailResources.isPublicPage(url) else {
-                fail(main)
+        private static func safariAgent(from base: String) -> String {
+            guard base.contains("Version/") == false else { return base }
+
+            var version = "\(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).0"
+            if let match = base.range(of: #"OS (\d+)_(\d+)"#, options: .regularExpression) {
+                version = base[match].dropFirst(3).replacingOccurrences(of: "_", with: ".")
+            }
+
+            var agent = base
+            if let range = agent.range(of: " Mobile/") {
+                agent.replaceSubrange(range, with: " Version/\(version) Mobile/")
+            } else {
+                agent += " Version/\(version)"
+            }
+
+            if agent.contains("Safari/") == false {
+                agent += " Safari/604.1"
+            }
+            return agent
+        }
+
+        func loadPendingIfReady() {
+            guard isAgentReady, let surface, parent.url != loadedURL else { return }
+            loadedURL = parent.url
+            surface.load(URLRequest(url: parent.url))
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let waypoint = navigationAction.request.url else {
+                decisionHandler(.allow)
                 return
             }
-            main.expectedURL = url
-            main.navigation = main.view.load(URLRequest(url: url))
-        }
-        if main.navigation == nil { fail(main) }
-    }
 
-    func update(_ next: TrailConnection) {
-        guard !stopped, connection != next else { return }
-        connection = next
-        // A load or cancellation can immediately invoke a delegate. Leave updateUIView first.
-        Task { [weak self] in
-            guard let self, !stopped, connection == next else { return }
-            applyConnection()
-        }
-    }
-
-    private func applyConnection() {
-        if isOffer, !connection.online, !main.committed {
-            fail(main)
-            return
-        }
-        loadIfActive()
-        resumeIfNeeded()
-    }
-
-    func stop() {
-        failureReport?.cancel()
-        guard !stopped else { return }
-        stopped = true
-        dismissDialog()
-        removePopup()
-        if let forwardSwipe { main.view.removeGestureRecognizer(forwardSwipe) }
-        main.stop()
-    }
-
-    private func window(_ view: WKWebView) -> Window? {
-        guard !stopped else { return nil }
-        if view === main.view { return main }
-        return view === popup?.view ? popup : nil
-    }
-
-    private func fail(_ window: Window) {
-        guard !stopped else { return }
-        if window === main, !isOffer || !main.committed {
-            stop()
-            // Deliver the failure after WebKit has completed its navigation decision.
-            failureReport = Task { [weak self] in
-                guard !Task.isCancelled, let self else { return }
-                report(isOffer ? .offerFailed : .guideFailed)
-            }
-        } else {
-            window.failed = true
-            window.failedCurrentNavigation = true
-            if window === visible { report(.forceExit) }
-        }
-    }
-
-    private func updateHistoryGestures() {
-        let list = main.view.backForwardList
-        // A previous guide lives at about:blank. Do not expose its snapshot with an edge swipe.
-        let canNavigate = !stopped && isOffer && main.committed && popup == nil
-        let atGuide = list.backItem.map { !TrailResources.isPublicPage($0.url) } ?? false
-        main.view.allowsBackForwardNavigationGestures = canNavigate && !atGuide
-        // WebKit exposes a single switch for both directions. Preserve forward at the guide boundary.
-        let needsForward = canNavigate && atGuide && list.forwardItem.map { TrailResources.isPublicPage($0.url) } == true
-        if needsForward, forwardSwipe == nil {
-            let swipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(goForward(_:)))
-            swipe.edges = .right
-            main.view.addGestureRecognizer(swipe)
-            forwardSwipe = swipe
-        }
-        forwardSwipe?.isEnabled = needsForward
-    }
-
-    @objc private func goForward(_ swipe: UIScreenEdgePanGestureRecognizer) {
-        guard swipe.state == .ended, !stopped, popup == nil, connection.active,
-              swipe.translation(in: main.view).x < -44,
-              let item = main.view.backForwardList.forwardItem, TrailResources.isPublicPage(item.url) else { return }
-        main.view.goForward()
-    }
-
-    // A provisional failure can leave the previous page's URL in the web view.
-    private func resumeIfNeeded() {
-        let page = visible
-        guard !stopped, connection.online, connection.active, connection.recovery > page.generation,
-              let interrupted = page.interrupted, page.navigation === interrupted.navigation,
-              !page.view.isLoading, let next = page.view.load(URLRequest(url: interrupted.url)) else { return }
-        page.navigation = next
-        page.interrupted = nil
-        page.generation = connection.recovery
-        page.expectedURL = interrupted.url
-    }
-
-    func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard isOffer, let page = window(view), let navigation else { return }
-        if page === main, !page.committed, page.navigation !== navigation { return }
-        page.navigation = navigation
-        page.failedCurrentNavigation = false
-        page.generation = connection.recovery
-        page.interrupted = nil
-        page.currentGET = page.nextGET
-        page.nextGET = nil
-        if page === visible { dismissDialog() }
-    }
-
-    func webView(_ view: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
-        guard let page = window(view), navigation === page.navigation else { return }
-        page.expectedURL = nil
-        page.nextGET = nil
-    }
-
-    func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
-        guard let page = window(view), let navigation, page.navigation === navigation,
-              isOffer, let url = view.url, TrailResources.isPublicPage(url) else { return }
-        view.isHidden = false
-        if !page.committed {
-            page.committed = true
-            if page === main { report(.offerCommitted) }
-        }
-        if page === main { updateHistoryGestures() }
-    }
-
-    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let page = window(view), let navigation, page.navigation === navigation else { return }
-        guard !page.failedCurrentNavigation else { return }
-        page.currentGET = nil
-        if !isOffer {
-            guard !page.committed else { return }
-            page.committed = true
-            view.isHidden = false
-            report(.guideReady)
-            return
-        }
-        guard let url = view.url, TrailResources.isPublicPage(url) else { return }
-        webView(view, didCommit: navigation)
-        if page.failed {
-            page.failed = false
-            if page === visible { report(.recovered) }
-        }
-    }
-
-    func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        failed(view, navigation, error)
-    }
-
-    func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        failed(view, navigation, error)
-    }
-
-    private func failed(_ view: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
-        guard let page = window(view), let navigation, page.navigation === navigation else { return }
-        let reason = error as? URLError
-        if reason?.code == .cancelled {
-            if isOffer, page !== main || page.committed { return }
-            Task { [weak self, weak page] in
-                guard let self, let page, page.navigation === navigation,
-                      window(page.view) === page, !page.view.isLoading,
-                      !isOffer || !page.committed else { return }
-                fail(page)
-            }
-            return
-        }
-        fail(page)
-        guard !stopped, page.interrupted == nil, let reason, let url = page.currentGET,
-              reason.failingURL == url,
-              [.networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotConnectToHost,
-               .cannotFindHost, .dnsLookupFailed, .dataNotAllowed].contains(reason.code) else { return }
-        page.interrupted = (navigation, url)
-        if page === visible {
-            Task { [weak self] in self?.resumeIfNeeded() }
-        }
-    }
-
-    func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
-        guard let page = window(view) else { return }
-        page.navigation = nil
-        page.interrupted = nil
-        if page === visible { dismissDialog() }
-        fail(page)
-    }
-}
-
-// MARK: - Navigation policy
-
-extension TrailPageSession {
-    func webView(
-        _ view: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences,
-        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
-    ) {
-        guard let page = window(view), let url = action.request.url else {
-            decisionHandler(.cancel, preferences)
-            return
-        }
-        let top = action.targetFrame?.isMainFrame == true
-        let request = action.request
-        let plainGET = request.httpMethod == "GET" && request.httpBody == nil && request.httpBodyStream == nil
-        let tap = connection.active && visible === page && page.committed && action.sourceFrame.isMainFrame
-            && action.navigationType == .linkActivated && plainGET && !action.shouldPerformDownload
-
-        if #available(iOS 27.0, *), top, page === main, !page.committed, let current = page.navigation,
-           let navigation = action.mainFrameNavigation, navigation !== current {
-            decisionHandler(.cancel, preferences)
-            return
-        }
-        if !isOffer {
-            let local = !page.committed && top && action.navigationType == .other && url.absoluteString == "about:blank"
-            if local { preferences.allowsContentJavaScript = false }
-            decisionHandler(local ? .allow : .cancel, preferences)
-            if top, tap, url.absoluteString == TrailResources.privacyURL.absoluteString {
-                UIApplication.shared.open(TrailResources.privacyURL)
-            }
-            return
-        }
-
-        let publicPage = TrailResources.isPublicPage(url)
-        if top, page === main, !publicPage,
-           action.navigationType == .backForward || url.absoluteString == "about:blank" {
-            decisionHandler(.cancel, preferences)
-            return
-        }
-        if tap, action.targetFrame?.isMainFrame != false, Self.external(url) {
-            decisionHandler(.cancel, preferences)
-            UIApplication.shared.open(url)
-            return
-        }
-        let blank = url.absoluteString == "about:blank" && (page === popup || !top)
-        let embedded = action.targetFrame?.isMainFrame == false && ["data", "blob"].contains(url.scheme ?? "")
-        guard !action.shouldPerformDownload, publicPage || blank || embedded else {
-            decisionHandler(.cancel, preferences)
-            if top, !page.committed { fail(page) }
-            return
-        }
-        if top {
-            preferences.allowsContentJavaScript = true
-            preferences.preferredContentMode = .mobile
-            page.expectedURL = url
-            let safeToRetry = plainGET && publicPage
-                && action.navigationType != .formSubmitted && action.navigationType != .formResubmitted
-            page.nextGET = safeToRetry ? url : nil
-        }
-
-        if tap, action.targetFrame?.isMainFrame != false, publicPage,
-           url.host?.lowercased() != view.url?.host?.lowercased() {
-            let navigation = page.navigation
-            UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { [weak self, weak page] opened in
-                guard !opened, let self, !stopped, let page, page === visible, page.navigation === navigation else {
-                    decisionHandler(.cancel, preferences)
-                    return
-                }
-                // No installed handler. Let WebKit continue the original request in its chosen window.
-                decisionHandler(.allow, preferences)
-            }
-        } else {
-            decisionHandler(.allow, preferences)
-        }
-    }
-
-    private static func external(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), url.user == nil, url.password == nil else { return false }
-        if ["tel", "sms", "mailto"].contains(scheme) { return true }
-        guard scheme == "itms-apps" || TrailResources.isPublicPage(url), let host = url.host?.lowercased() else { return false }
-        return host == "apps.apple.com" || host == "itunes.apple.com"
-    }
-
-    func webView(
-        _ view: WKWebView, decidePolicyFor response: WKNavigationResponse,
-        decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
-    ) {
-        guard let page = window(view) else {
-            decisionHandler(.cancel)
-            return
-        }
-        guard response.isForMainFrame else {
-            let url = response.response.url
-            let allowed = url.map(TrailResources.isPublicPage) == true
-                || ["data", "blob", "about"].contains(url?.scheme ?? "")
-            decisionHandler(isOffer && allowed ? .allow : .cancel)
-            return
-        }
-        guard page.navigation != nil else {
-            decisionHandler(.cancel)
-            return
-        }
-        if #available(iOS 27.0, *), let navigation = response.mainFrameNavigation {
-            guard navigation === page.navigation else {
+            if openSystemDestinationIfNeeded(waypoint) {
                 decisionHandler(.cancel)
                 return
             }
-        } else if let expected = page.expectedURL, let received = response.response.url,
-                  !Self.sameDocument(expected, received) {
-            // Older WebKit versions provide the response URL instead of a navigation identifier.
-            decisionHandler(.cancel)
-            return
-        }
-        if !isOffer {
-            decisionHandler(response.response is HTTPURLResponse ? .cancel : .allow)
-            return
-        }
-        if response.response.url?.absoluteString == "about:blank" {
-            decisionHandler(page === popup ? .allow : .cancel)
-            return
-        }
-        guard let http = response.response as? HTTPURLResponse, let url = http.url,
-              TrailResources.isPublicPage(url), response.canShowMIMEType, http.statusCode < 400,
-              http.statusCode != 204, http.statusCode != 205 else {
-            decisionHandler(.cancel)
-            page.currentGET = nil
-            fail(page)
-            return
-        }
-        decisionHandler(.allow)
-    }
 
-    private static func sameDocument(_ expected: URL, _ received: URL) -> Bool {
-        guard expected != received else { return true }
-        func normalized(_ url: URL) -> URL? {
-            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-            parts.fragment = nil
-            parts.scheme = parts.scheme?.lowercased()
-            parts.host = parts.host?.lowercased()
-            if parts.path.isEmpty { parts.path = "/" }
-            return parts.url
+            decisionHandler(.allow)
         }
-        guard let url = normalized(expected) else { return false }
-        return url == normalized(received)
-    }
-}
 
-// MARK: - Temporary window and permissions
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            guard navigationAction.targetFrame == nil else { return nil }
 
-extension TrailPageSession: WKUIDelegate {
-    func webView(
-        _ view: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-        for action: WKNavigationAction, windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        guard isOffer, connection.active, window(view) === main, main.committed, popup == nil,
-              let container = view.superview, action.targetFrame == nil, !action.shouldPerformDownload,
-              let url = action.request.url else { return nil }
-        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
-           action.request.httpMethod == "GET", action.request.httpBody == nil,
-           action.request.httpBodyStream == nil, Self.external(url) {
-            UIApplication.shared.open(url)
-            return nil
-        }
-        guard TrailResources.isPublicPage(url) || url.absoluteString == "about:blank" else { return nil }
-        dismissDialog()
-        main.view.accessibilityElementsHidden = true
-        main.view.allowsBackForwardNavigationGestures = false
-        forwardSwipe?.isEnabled = false
-        let child = WKWebView(frame: container.bounds, configuration: configuration)
-        child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        child.navigationDelegate = self
-        child.uiDelegate = self
-        child.backgroundColor = .black
-        child.accessibilityViewIsModal = true
-        child.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: "Close window") { [weak self] _ in
-                self?.closePopup()
-                return true
+            if let waypoint = navigationAction.request.url,
+               openSystemDestinationIfNeeded(waypoint) {
+                return nil
             }
-        ]
-        let swipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(returnToPage(_:)))
-        swipe.edges = .left
-        child.addGestureRecognizer(swipe)
-        child.scrollView.panGestureRecognizer.require(toFail: swipe)
-        popup = Window(child)
-        if main.failed { report(.recovered) }
-        container.addSubview(child)
-        return child
-    }
 
-    @objc private func returnToPage(_ swipe: UIScreenEdgePanGestureRecognizer) {
-        guard swipe.state == .ended, let view = swipe.view, view === popup?.view else { return }
-        if swipe.translation(in: view).x > view.bounds.width * 0.22 || swipe.velocity(in: view).x > 500 {
-            closePopup()
+            guard let surface else { return nil }
+            let aux = WKWebView(frame: surface.bounds, configuration: configuration)
+            aux.navigationDelegate = self
+            aux.uiDelegate = self
+            aux.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            aux.backgroundColor = webView.backgroundColor
+            aux.isOpaque = webView.isOpaque
+            aux.allowsLinkPreview = true
+            aux.scrollView.bounces = true
+            aux.scrollView.isScrollEnabled = true
+            aux.allowsBackForwardNavigationGestures = false
+            aux.customUserAgent = nil
+            installAuxCloseGesture(on: aux)
+
+            #if DEBUG
+            aux.isInspectable = true
+            #endif
+
+            removeAuxiliary()
+            surface.addSubview(aux)
+            auxiliary = aux
+            installCloseButton(host: surface)
+            parent.report(.popup(true))
+            return aux
         }
-    }
 
-    func webViewDidClose(_ view: WKWebView) {
-        guard isOffer, let page = window(view), page === visible else { return }
-        if page === popup {
-            closePopup()
-        } else if main.committed {
-            report(.close)
+        func webViewDidClose(_ webView: WKWebView) {
+            guard webView === auxiliary else { return }
+            closeAuxiliary()
         }
-    }
 
-    private func closePopup() {
-        guard popup != nil else { return }
-        dismissDialog()
-        removePopup()
-        report(main.failed ? .forceExit : .recovered)
-        resumeIfNeeded()
-    }
-
-    private func removePopup() {
-        guard let child = popup else { return }
-        popup = nil
-        child.stop()
-        child.view.removeFromSuperview()
-        main.view.accessibilityElementsHidden = false
-        updateHistoryGestures()
-    }
-
-    // iOS supplies its native file picker for file inputs. The guide disallows forms and capture.
-    func webView(
-        _ view: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
-        initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-        decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
-    ) {
-        guard isOffer, connection.active, let page = window(view), page === visible,
-              page.committed, type == .camera, frame.isMainFrame, origin.protocol == "https",
-              let url = view.url, TrailResources.isPublicPage(url), url.host?.lowercased() == origin.host.lowercased() else {
-            decisionHandler(.deny)
-            return
-        }
-        let navigation = page.navigation
-        view.evaluateJavaScript("navigator.userActivation?.isActive === true", in: frame, in: .defaultClient) {
-            [weak self, weak page] result in
-            guard let self, !stopped, connection.active, let page, page === visible,
-                  page.navigation === navigation, page.view.url == url,
-                  case .success(let active) = result, active as? Bool == true else {
+        func webView(
+            _ view: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+            decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
+        ) {
+            guard parent.active, view === (auxiliary ?? surface), type == .camera,
+                  frame.isMainFrame, origin.protocol == "https", let url = view.url,
+                  TrailResources.isPublicPage(url), url.host?.lowercased() == origin.host.lowercased() else {
                 decisionHandler(.deny)
                 return
             }
-            decisionHandler(.prompt)
+            view.evaluateJavaScript("navigator.userActivation?.isActive === true", in: frame, in: .defaultClient) {
+                [weak self, weak view] result in
+                guard let self, let view, parent.active, view === (auxiliary ?? surface),
+                      view.url == url,
+                      case .success(let active) = result, active as? Bool == true else {
+                    decisionHandler(.deny)
+                    return
+                }
+                decisionHandler(.prompt)
+            }
+        }
+
+        private func installAuxCloseGesture(on webView: WKWebView) {
+            let gesture = UIScreenEdgePanGestureRecognizer(
+                target: self,
+                action: #selector(handleAuxCloseGesture(_:))
+            )
+            gesture.edges = .left
+            gesture.cancelsTouchesInView = false
+            gesture.delegate = self
+            webView.addGestureRecognizer(gesture)
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let webView = gestureRecognizer.view as? WKWebView else { return false }
+            return webView === auxiliary
+        }
+
+        @objc private func handleAuxCloseGesture(_ gesture: UIScreenEdgePanGestureRecognizer) {
+            guard let webView = gesture.view as? WKWebView,
+                  webView === auxiliary else {
+                return
+            }
+
+            let translationX = max(0, gesture.translation(in: webView).x)
+            let width = max(webView.bounds.width, 1)
+
+            switch gesture.state {
+            case .began, .changed:
+                let progress = min(translationX / width, 1)
+                webView.transform = CGAffineTransform(translationX: min(translationX, width), y: 0)
+                webView.layer.shadowColor = UIColor.black.cgColor
+                webView.layer.shadowOpacity = Float(0.18 * (1 - progress))
+                webView.layer.shadowRadius = 10
+                webView.layer.shadowOffset = CGSize(width: -4, height: 0)
+
+            case .ended:
+                let velocityX = gesture.velocity(in: webView).x
+                let shouldTrigger = translationX > width * 0.25 || velocityX > 500
+
+                if shouldTrigger, webView.canGoBack {
+                    restoreAuxPosition(webView)
+                    webView.goBack()
+                } else if shouldTrigger {
+                    let remaining = max(width - translationX, 0)
+                    let duration = min(max(TimeInterval(remaining / max(velocityX, 900)), 0.12), 0.28)
+
+                    UIView.animate(
+                        withDuration: duration,
+                        delay: 0,
+                        options: [.curveEaseOut, .allowUserInteraction]
+                    ) {
+                        webView.transform = CGAffineTransform(translationX: width, y: 0)
+                    } completion: { [weak self, weak webView] _ in
+                        guard let self,
+                              let webView,
+                              webView === self.auxiliary else {
+                            return
+                        }
+                        self.closeAuxiliary()
+                    }
+                } else {
+                    restoreAuxPosition(webView)
+                }
+
+            case .cancelled, .failed:
+                restoreAuxPosition(webView)
+
+            default:
+                break
+            }
+        }
+
+        private func restoreAuxPosition(_ webView: WKWebView) {
+            UIView.animate(
+                withDuration: 0.2,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction]
+            ) {
+                webView.transform = .identity
+            } completion: { _ in
+                webView.layer.shadowOpacity = 0
+            }
+        }
+
+        private func removeAuxiliary() {
+            auxiliaryCloseButton?.removeFromSuperview()
+            auxiliaryCloseButton = nil
+            if let auxiliary {
+                stop(auxiliary)
+                auxiliary.removeFromSuperview()
+            }
+            auxiliary = nil
+        }
+
+        private func closeAuxiliary() {
+            guard auxiliary != nil else { return }
+            removeAuxiliary()
+            parent.report(.popup(false))
+            guard let surface else { return }
+            let current = surface.url?.absoluteString ?? ""
+            if current.isEmpty || current == "about:blank" {
+                surface.load(URLRequest(url: parent.url))
+            }
+        }
+
+        @objc private func closeAuxiliaryTapped() {
+            closeAuxiliary()
+        }
+
+        private func installCloseButton(host: UIView) {
+            let button = UIButton(type: .system)
+            button.accessibilityLabel = "Close window"
+            button.setTitle("✕", for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 18, weight: .bold)
+            button.tintColor = .white
+            button.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+            button.layer.cornerRadius = 18
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.addTarget(self, action: #selector(closeAuxiliaryTapped), for: .touchUpInside)
+            host.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: 36),
+                button.heightAnchor.constraint(equalToConstant: 36),
+                button.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 10),
+                button.trailingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -14)
+            ])
+            auxiliaryCloseButton = button
+        }
+
+        static func topController(from webView: WKWebView) -> UIViewController? {
+            var root = webView.window?.rootViewController
+            if root == nil {
+                root = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .flatMap { $0.windows }
+                    .first { $0.isKeyWindow }?
+                    .rootViewController
+            }
+            var top = root
+            while let presented = top?.presentedViewController { top = presented }
+            return top
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptAlertPanelWithMessage message: String,
+            initiatedByFrame _: WKFrameInfo,
+            completionHandler: @escaping @MainActor () -> Void
+        ) {
+            guard let controller = Self.topController(from: webView) else {
+                completionHandler()
+                return
+            }
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+            controller.present(alert, animated: true)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptConfirmPanelWithMessage message: String,
+            initiatedByFrame _: WKFrameInfo,
+            completionHandler: @escaping @MainActor (Bool) -> Void
+        ) {
+            guard let controller = Self.topController(from: webView) else {
+                completionHandler(false)
+                return
+            }
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+            controller.present(alert, animated: true)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptTextInputPanelWithPrompt prompt: String,
+            defaultText: String?,
+            initiatedByFrame _: WKFrameInfo,
+            completionHandler: @escaping @MainActor (String?) -> Void
+        ) {
+            guard let controller = Self.topController(from: webView) else {
+                completionHandler(nil)
+                return
+            }
+            let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+            alert.addTextField { $0.text = defaultText }
+            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(nil) })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
+                completionHandler(alert?.textFields?.first?.text)
+            })
+            controller.present(alert, animated: true)
+        }
+
+        private func openSystemDestinationIfNeeded(_ waypoint: URL) -> Bool {
+            guard let scheme = waypoint.scheme?.lowercased() else { return false }
+
+            if Self.isStoreWaypoint(waypoint) {
+                UIApplication.shared.open(waypoint)
+                return true
+            }
+
+            if let storeWaypoint = Self.bankStoreFallback(for: waypoint) {
+                if ["http", "https"].contains(scheme) {
+                    guard Self.looksLikeBankLaunch(waypoint) else { return false }
+                    UIApplication.shared.open(
+                        waypoint,
+                        options: [.universalLinksOnly: true]
+                    ) { success in
+                        guard success == false else { return }
+                        DispatchQueue.main.async {
+                            UIApplication.shared.open(storeWaypoint)
+                        }
+                    }
+                    return true
+                }
+
+                UIApplication.shared.open(waypoint) { success in
+                    guard success == false else { return }
+                    DispatchQueue.main.async {
+                        UIApplication.shared.open(storeWaypoint)
+                    }
+                }
+                return true
+            }
+
+            let inlineSchemes = ["http", "https", "about", "data", "blob", "javascript"]
+            guard inlineSchemes.contains(scheme) == false else { return false }
+
+            UIApplication.shared.open(waypoint)
+            return true
+        }
+
+        private static func isStoreWaypoint(_ waypoint: URL) -> Bool {
+            let scheme = waypoint.scheme?.lowercased() ?? ""
+            if ["itms-apps", "itms-appss", "itms-services"].contains(scheme) {
+                return true
+            }
+
+            guard ["http", "https"].contains(scheme),
+                  let host = waypoint.host?.lowercased() else {
+                return false
+            }
+
+            return host == "apps.apple.com"
+                || host.hasSuffix(".apps.apple.com")
+                || host == "itunes.apple.com"
+                || host.hasSuffix(".itunes.apple.com")
+        }
+
+        private static func bankStoreFallback(for waypoint: URL) -> URL? {
+            let value = waypoint.absoluteString.lowercased()
+            let scheme = waypoint.scheme?.lowercased() ?? ""
+
+            if value.contains("koho") || scheme == "koho" {
+                return URL(string: "https://apps.apple.com/app/id1091010942")
+            }
+
+            let hostParts = (waypoint.host?.lowercased() ?? "").split(separator: ".")
+            let isNeo = value.contains("neofinancial")
+                || value.contains("neo-financial")
+                || scheme == "neo"
+                || scheme == "neofinancial"
+                || hostParts.contains("neo")
+
+            if isNeo {
+                return URL(string: "https://apps.apple.com/app/id1495268044")
+            }
+
+            return nil
+        }
+
+        private static func looksLikeBankLaunch(_ waypoint: URL) -> Bool {
+            let value = waypoint.absoluteString.lowercased()
+            let host = waypoint.host?.lowercased() ?? ""
+            let markers = [
+                "app.link",
+                "onelink.me",
+                "mobile",
+                "openapp",
+                "open-app",
+                "deeplink",
+                "deep-link",
+                "switch-to-app",
+                "launch",
+                "redirect"
+            ]
+
+            if markers.contains(where: value.contains) {
+                return true
+            }
+
+            return host.hasPrefix("app.")
+                || host.hasPrefix("link.")
+                || host.hasPrefix("go.")
         }
     }
 }
 
-// MARK: - JavaScript dialogs
+struct TrailGuideBrowser: UIViewRepresentable {
+    let html: String
+    let active: Bool
+    let report: (TrailBrowserEvent) -> Void
 
-extension TrailPageSession: UIAdaptivePresentationControllerDelegate {
-    func webView(
-        _ view: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor () -> Void
-    ) {
-        showDialog(in: view, frame: frame, message: message, cancellable: false) { _, _ in
-            completionHandler()
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.isHidden = true
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.underPageBackgroundColor = .clear
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.allowsLinkPreview = false
+        view.navigationDelegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        guard active, coordinator.loadedHTML != html else { return }
+        coordinator.ready = false
+        view.isHidden = true
+        coordinator.loadedHTML = html
+        coordinator.navigation = view.loadHTMLString(html, baseURL: nil)
+    }
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        view.navigationDelegate = nil
+        view.stopLoading()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var parent: TrailGuideBrowser
+        var loadedHTML: String?
+        var navigation: WKNavigation?
+        var ready = false
+
+        init(_ parent: TrailGuideBrowser) {
+            self.parent = parent
         }
-    }
 
-    func webView(
-        _ view: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (Bool) -> Void
-    ) {
-        showDialog(in: view, frame: frame, message: message) { accepted, _ in
-            completionHandler(accepted)
+        func webView(
+            _ view: WKWebView, decidePolicyFor action: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            let request = action.request
+            let top = action.targetFrame?.isMainFrame == true
+            let local = !ready && top && action.navigationType == .other
+                && request.url?.absoluteString == "about:blank"
+            decisionHandler(local ? .allow : .cancel)
+            if parent.active, ready, top, action.sourceFrame.isMainFrame,
+               action.navigationType == .linkActivated, !action.shouldPerformDownload,
+               request.httpMethod == "GET", request.httpBody == nil, request.httpBodyStream == nil,
+               let privacyURL = TrailResources.privacyURL, request.url?.absoluteString == privacyURL.absoluteString {
+                UIApplication.shared.open(privacyURL)
+            }
         }
-    }
 
-    func webView(
-        _ view: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
-        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (String?) -> Void
-    ) {
-        showDialog(in: view, frame: frame, message: prompt, input: defaultText ?? "") { accepted, text in
-            completionHandler(accepted ? text : nil)
+        func webView(_ view: WKWebView, didFinish navigation: WKNavigation?) {
+            guard let navigation, navigation === self.navigation else { return }
+            ready = true
+            view.isHidden = false
+            parent.report(.guideReady)
         }
-    }
 
-    private func showDialog(in view: WKWebView, frame: WKFrameInfo, message: String,
-                            cancellable: Bool = true, input: String? = nil,
-                            completion: @escaping (Bool, String?) -> Void) {
-        guard isOffer, window(view) === visible, visible.committed, connection.active, alert == nil,
-              frame.securityOrigin.protocol == "https", let presenter = view.window?.rootViewController,
-              !presenter.isBeingDismissed, presenter.presentedViewController == nil else {
-            completion(false, nil)
-            return
+        func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
+            if navigation === self.navigation { parent.report(.guideFailed) }
         }
-        let dialog = UIAlertController(title: frame.securityOrigin.host, message: message, preferredStyle: .alert)
-        if let input { dialog.addTextField { $0.text = input } }
-        if cancellable {
-            dialog.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self, weak dialog] _ in
-                self?.finish(dialog, accepted: false)
-            })
+
+        func webView(_ view: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
+            if navigation === self.navigation { parent.report(.guideFailed) }
         }
-        dialog.addAction(UIAlertAction(title: "OK", style: .default) { [weak self, weak dialog] _ in
-            self?.finish(dialog, accepted: true)
-        })
-        alert = dialog
-        answer = completion
-        presenter.present(dialog, animated: true)
-        dialog.presentationController?.delegate = self
-        if dialog.presentingViewController == nil { finish(dialog, accepted: false) }
-    }
 
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        finish(presentationController.presentedViewController as? UIAlertController, accepted: false)
-    }
-
-    private func dismissDialog() {
-        guard let dialog = alert else { return }
-        dialog.dismiss(animated: false)
-        finish(dialog, accepted: false)
-    }
-
-    private func finish(_ dialog: UIAlertController?, accepted: Bool) {
-        guard let dialog, dialog === alert, let completion = answer else { return }
-        answer = nil
-        alert = nil
-        completion(accepted, dialog.textFields?.first?.text)
+        func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+            parent.report(.guideFailed)
+        }
     }
 }

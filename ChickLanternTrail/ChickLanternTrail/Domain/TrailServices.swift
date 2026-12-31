@@ -9,6 +9,27 @@ import UserNotifications
 
 @MainActor
 final class TrailAppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate {
+    private static var orientations = UIInterfaceOrientationMask.portrait
+
+    func application(
+        _ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        Self.orientations
+    }
+
+    static func setOrientations(_ mask: UIInterfaceOrientationMask) {
+        let changed = orientations != mask
+        orientations = mask
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            if changed && scene.activationState == .foregroundActive {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+            }
+        }
+    }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -77,10 +98,8 @@ enum TrailServices {
                 do { try await Task.sleep(for: .milliseconds(active ? 600 : 250)) } catch { return }
                 guard active, UIApplication.shared.applicationState == .active, clock.now < deadline,
                       ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { continue }
-                // The deadline limits waiting for an active app, never the player's decision.
                 _ = await ATTrackingManager.requestTrackingAuthorization()
             }
-            // iOS can publish the IDFA a little later than the authorization callback.
             for _ in 0..<20 {
                 guard authorized, advertisingID == nil else { break }
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -107,8 +126,6 @@ enum TrailServices {
         adjustStarted = true
         forwardRegistrationIfNeeded()
     }
-
-    // MARK: - Notifications
 
     fileprivate static var messagingAvailable = false
     private static var registrationRequested = false
@@ -151,15 +168,12 @@ enum TrailServices {
         }
         guard token != deliveryToken else { return }
         deliveryToken = nil
-        // A callback queued before a token rotation can arrive after it. Read the
-        // current registration instead of trusting an old callback's string.
         tokenRequest?.cancel()
         fetchFCM(for: registration)
     }
 
     private static func fetchFCM(for registration: Data?) {
         tokenRequest = Task {
-            // The server expects the FCM token, not a Firebase installation ID.
             guard !Task.isCancelled else { return }
             let token = try? await Messaging.messaging().token()
             guard !Task.isCancelled, !registrationFailed, registration == apns else { return }
@@ -173,8 +187,6 @@ enum TrailServices {
         Adjust.setPushToken(apns)
         forwardedAPNs = apns
     }
-
-    // MARK: - Attribution
 
     static func offerDetails(campaign: [String: String]?, until deadline: ContinuousClock.Instant) async -> TrailOfferDetails {
         async let push: Void = waitForDeliveryToken(until: deadline)
@@ -242,8 +254,6 @@ enum TrailServices {
         }
     }
 
-    // Cancelling route selection stops waiting immediately, even when the SDK
-    // still owns its callback until the end of the 2.5 s window.
     private static func callback<Value: Sendable>(
         until deadline: ContinuousClock.Instant,
         _ register: @MainActor (Int, @escaping @Sendable (Value?) -> Void) -> Void

@@ -1,9 +1,6 @@
 import Foundation
 
 extension TrailRules {
-    /// With a valid prefix, only suggest moves that still admit a completion.
-    /// For an unsolvable prefix the target is the last viable cell, not a
-    /// direction to play. A Daily seed is itself a prefix of one solution.
     static func hint(yard: Yard, path: [Int]) -> (cell: Int?, undos: Int) {
         guard let current = path.last,
               let prefix = TrailDirection.route(path: path),
@@ -24,8 +21,6 @@ extension TrailRules {
         return count == 0 ? (nil, 0) : (path[longest], count)
     }
 
-    /// The first tier points out a relevant constraint without playing a
-    /// move or identifying the next cell of a successful solution.
     static func hintText(yard: Yard, path: [Int]) -> String {
         guidance(yard: yard, path: path).text
     }
@@ -69,8 +64,6 @@ extension TrailRules {
         return ("Leave a way back to the gate.", [yard.gate])
     }
 
-    /// Point to a future bottleneck rather than revealing the immediate
-    /// next step on a board without a pending special rule.
     private static func narrowPassage(yard: Yard, path: [Int]) -> Int? {
         guard let current = path.last else { return nil }
         let used = Set(path)
@@ -156,8 +149,6 @@ extension TrailRules {
 
 extension YardRule {
     fileprivate func helpTargets(path: [Int]) -> [Int] {
-        // A bypassed crossing can't be used once one of its endpoints is
-        // behind the hen. Avoid suggesting a detour toward a spent switch.
         func reachable(_ cell: Int) -> Bool {
             cell == path.last || !path.contains(cell)
         }
