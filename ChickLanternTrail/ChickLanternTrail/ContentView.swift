@@ -14,7 +14,7 @@ struct ContentView: View {
 
     private var orientations: UIInterfaceOrientationMask {
         guard launch.showingPage else { return .portrait }
-        return launch.showingOffer ? .all : .allButUpsideDown
+        return launch.showingAdPage ? .all : .allButUpsideDown
     }
 
     var body: some View {
@@ -195,30 +195,28 @@ private struct TrailReadingRoom: View {
     @Environment(TrailLaunch.self) private var launch
 
     var body: some View {
-        let offer = launch.showingOffer
+        let isAdPage = launch.showingAdPage
         ZStack {
-            (offer ? Color.black : Color.ink).ignoresSafeArea()
+            (isAdPage ? Color.black : Color.ink).ignoresSafeArea()
             switch launch.document {
-            case .offer(let url):
-                TrailBrowser(url: url, active: launch.active)
+            case .adPage(let url):
+                TrailBrowser(url: url, active: launch.active, report: launch.receive)
             case .guide(let html):
                 TrailGuideBrowser(html: html, active: launch.active, report: launch.receive)
                     .ignoresSafeArea(.container)
             case .waiting:
                 EmptyView()
             }
-            if offer {
+            if isAdPage {
                 if !launch.online {
-                    Button(action: launch.close) {
-                        Text("Connection lost. Tap to return to the farm.")
-                            .font(.subheadline.weight(.medium))
-                            .multilineTextAlignment(.center)
-                            .padding(12)
-                            .nightPanel(14)
-                    }
-                    .buttonStyle(.plain)
-                    .padding()
-                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    Text("Connection lost. You can return to the farm.")
+                        .font(.subheadline.weight(.medium))
+                        .multilineTextAlignment(.center)
+                        .padding(12)
+                        .nightPanel(14)
+                        .padding()
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .allowsHitTesting(false)
                 }
             } else if launch.guide == .loading {
                 ProgressView("Opening the trail guide…").tint(Color.brass)
@@ -238,7 +236,7 @@ private struct TrailReadingRoom: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topTrailing) {
-            if case .guide = launch.document, launch.guide == .available {
+            if launch.needsCloseButton {
                 Button(action: launch.close) {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .semibold))
@@ -250,13 +248,7 @@ private struct TrailReadingRoom: View {
                 }
                 .padding(.trailing, 4)
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close trail guide")
-            } else if !offer {
-                Button(launch.guide == .loading ? "Cancel" : "Back", action: launch.close)
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 44)
-                    .buttonStyle(.plain)
+                .accessibilityLabel(isAdPage ? "Close ad page" : "Close trail guide")
             }
         }
         .accessibilityAction(.escape) { launch.close() }

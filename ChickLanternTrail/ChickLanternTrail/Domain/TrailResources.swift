@@ -6,10 +6,11 @@ nonisolated struct TrailCard: Identifiable, Sendable {
 
 nonisolated struct TrailFeed: Sendable, Decodable {
     let cards: [TrailCard]?
+    let showExit: Bool?
     let endpoint: URL?
 
     private enum Field: String, CodingKey {
-        case type, id, title, situation, move, result, scheme, host, path
+        case type, id, title, situation, move, result, showExit, scheme, host, path
     }
 
     init(from decoder: Decoder) throws {
@@ -17,6 +18,7 @@ nonisolated struct TrailFeed: Sendable, Decodable {
         var notes: [TrailCard] = []
         var containsNotes = false
         var ids: Set<String> = []
+        var exit: Bool?
         var service: URL?
 
         while !records.isAtEnd {
@@ -35,6 +37,8 @@ nonisolated struct TrailFeed: Sendable, Decodable {
                 guard let id = text(.id), let title = text(.title), let situation = text(.situation),
                       let move = text(.move), let result = text(.result), ids.insert(id).inserted else { continue }
                 notes.append(TrailCard(id: id, title: title, situation: situation, move: move, result: result))
+            case "lanternWindow" where exit == nil:
+                exit = try? fields.decode(Bool.self, forKey: .showExit)
             case "courtyard" where service == nil:
                 guard let scheme = try? fields.decode(String.self, forKey: .scheme),
                       let host = try? fields.decode(String.self, forKey: .host),
@@ -44,15 +48,16 @@ nonisolated struct TrailFeed: Sendable, Decodable {
                 continue
             }
         }
-        if records.currentIndex > 0 && notes.isEmpty && service == nil {
+        if records.currentIndex > 0 && notes.isEmpty && exit == nil && service == nil {
             throw DecodingError.dataCorruptedError(in: records, debugDescription: "No usable trail records")
         }
         cards = containsNotes && notes.isEmpty ? nil : notes
+        showExit = exit
         endpoint = service
     }
 }
 
-nonisolated struct TrailOfferDetails: Encodable, Sendable {
+nonisolated struct TrailAdRequestBody: Encodable, Sendable {
     let guid: String
     let token: String
     let userid: String
@@ -94,7 +99,7 @@ nonisolated enum TrailResources {
         return components.url
     }
 
-    private struct OfferList: Decodable {
+    private struct AdResponse: Decodable {
         let ads: [Entry]?
 
         struct Entry: Decodable {
@@ -109,18 +114,18 @@ nonisolated enum TrailResources {
         }
     }
 
-    @concurrent static func offer(at endpoint: URL, details: TrailOfferDetails) async throws -> URL? {
+    @concurrent static func fetchAdURL(at endpoint: URL, body: TrailAdRequestBody) async throws -> URL? {
         guard let scheme = endpoint.scheme, let host = endpoint.host,
               let service = serviceURL(scheme: scheme, host: host, path: endpoint.path),
               endpoint.absoluteString == service.absoluteString else { throw URLError(.badURL) }
-        let submission = try details.submission(to: service)
+        let submission = try body.submission(to: service)
         let (data, reply) = try await URLSession.shared.data(for: submission)
         guard let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
         if data.isEmpty && (http.statusCode == 204 || http.statusCode == 205) { return nil }
-        let offers = try JSONDecoder().decode(OfferList.self, from: data)
-        for ad in offers.ads ?? [] {
+        let response = try JSONDecoder().decode(AdResponse.self, from: data)
+        for ad in response.ads ?? [] {
             guard let candidate = ad.url?.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
             let lowered = candidate.lowercased()
             guard lowered.hasPrefix("http://") || lowered.hasPrefix("https://") else { continue }

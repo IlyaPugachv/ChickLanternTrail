@@ -188,13 +188,13 @@ enum TrailServices {
         forwardedAPNs = apns
     }
 
-    static func offerDetails(campaign: [String: String]?, until deadline: ContinuousClock.Instant) async -> TrailOfferDetails {
+    static func adRequestBody(campaign: [String: String]?, until deadline: ContinuousClock.Instant) async -> TrailAdRequestBody {
         async let push: Void = waitForDeliveryToken(until: deadline)
         async let userID: String? = callback(until: deadline) { timeout, finish in
             Adjust.adid(withTimeout: timeout) { finish($0) }
         }
         let (identifier, _) = await (userID, push)
-        return TrailOfferDetails(
+        return TrailAdRequestBody(
             guid: advertisingID ?? UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString,
             token: deliveryToken ?? "pusherror",
             userid: identifier ?? "",

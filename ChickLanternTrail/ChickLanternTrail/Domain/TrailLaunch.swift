@@ -8,21 +8,30 @@ final class TrailLaunch {
     enum Stage { case opening, repair, startPage, game, settingsGuide }
     enum GuideState { case loading, available, unavailable }
 
-    private static let offerRequestEnabled: Bool = {
-        #warning("Restore the seven-day offer delay after testing, before submitting for App Review.")
-        return true
-    }()
+    private static var adRequestsEnabled: Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        guard let start = calendar.date(from: DateComponents(year: 2026, month: 12, day: 31)),
+              let enabledFrom = calendar.date(byAdding: .day, value: 7, to: start) else { return false }
+        return Date.now >= enabledFrom
+    }
 
+    private static let exitKey = "trail.courtyard.showExit"
     private(set) var stage = Stage.opening
     private(set) var cards: [TrailCard] = []
     private(set) var document = TrailDocument.waiting
     private(set) var guide = GuideState.loading
+    private var popupPresented = false
+    private(set) var showExit = UserDefaults.standard.object(forKey: TrailLaunch.exitKey) as? Bool ?? true
     private(set) var active = false
     private(set) var online = true
 
     var showingPage: Bool { stage == .startPage || stage == .settingsGuide }
-    var showingOffer: Bool {
-        if case .offer = document { return true }
+    var needsCloseButton: Bool {
+        !showingAdPage || (!popupPresented && (showExit || !online))
+    }
+    var showingAdPage: Bool {
+        if case .adPage = document { return true }
         return false
     }
 
@@ -31,7 +40,7 @@ final class TrailLaunch {
     @ObservationIgnored private var localReady = false
     @ObservationIgnored private var consentReady = false
     @ObservationIgnored private var decisionReady = false
-    @ObservationIgnored private var pendingOffer: URL?
+    @ObservationIgnored private var pendingAdURL: URL?
     @ObservationIgnored private var deadline: ContinuousClock.Instant?
     @ObservationIgnored private var feedTask: Task<TrailFeed?, Never>?
     @ObservationIgnored private var launchFeed: Task<TrailFeed?, Never>?
@@ -93,15 +102,15 @@ final class TrailLaunch {
         if needsRecovery {
             needsRecovery = false
             if online {
-                if stage == .opening || (stage == .startPage && !showingOffer && !guideOnly) {
+                if stage == .opening || (stage == .startPage && !showingAdPage && !guideOnly) {
                     launchFeed = refreshFeed()
-                } else if !showingOffer {
+                } else if !showingAdPage {
                     refreshFeed()
                 }
-                if showingPage && !showingOffer && guide == .unavailable { loadGuide() }
+                if showingPage && !showingAdPage && guide == .unavailable { loadGuide() }
                 if stage == .opening && consentReady {
                     deadline = ContinuousClock.now.advanced(by: .seconds(8))
-                } else if stage == .startPage && !showingOffer && !guideOnly {
+                } else if stage == .startPage && !showingAdPage && !guideOnly {
                     choosePage(afterRecovery: true)
                 }
             }
@@ -117,11 +126,11 @@ final class TrailLaunch {
                 return
             }
             guard localReady, decisionReady else { return }
-            showStartPage(pendingOffer)
+            showStartPage(pendingAdURL)
         } else if showingPage {
-            if stage == .startPage, let pendingOffer {
-                showStartPage(pendingOffer)
-            } else if !showingOffer && guide == .loading && guideTask == nil {
+            if stage == .startPage, let pendingAdURL {
+                showStartPage(pendingAdURL)
+            } else if !showingAdPage && guide == .loading && guideTask == nil {
                 loadGuide()
             }
         }
@@ -133,7 +142,13 @@ final class TrailLaunch {
             let feed = try? await TrailResources.feed()
             guard !Task.isCancelled else { return nil }
             feedTask = nil
-            if let notes = feed?.cards { cards = notes }
+            if let feed {
+                if let notes = feed.cards { cards = notes }
+                if let flag = feed.showExit {
+                    showExit = flag
+                    UserDefaults.standard.set(flag, forKey: Self.exitKey)
+                }
+            }
             return feed
         }
         feedTask = task
@@ -141,7 +156,7 @@ final class TrailLaunch {
     }
 
     private func choosePage(afterRecovery: Bool = false) {
-        guard online, Self.offerRequestEnabled, !guideOnly else {
+        guard online, Self.adRequestsEnabled, !guideOnly else {
             completeSelection(nil)
             return
         }
@@ -164,13 +179,13 @@ final class TrailLaunch {
                 startTimer(until: retryDeadline)
             }
             guard let deadline, await waitForActiveScene(until: deadline) else { return }
-            let offer = await resolveOffer(at: endpoint, until: deadline)
+            let adURL = await resolveAdURL(at: endpoint, until: deadline)
             guard !Task.isCancelled else { return }
-            completeSelection(ContinuousClock.now < deadline ? offer : nil)
+            completeSelection(ContinuousClock.now < deadline ? adURL : nil)
         }
     }
 
-    private func resolveOffer(at endpoint: URL, until deadline: ContinuousClock.Instant) async -> URL? {
+    private func resolveAdURL(at endpoint: URL, until deadline: ContinuousClock.Instant) async -> URL? {
         let retryUntil = min(deadline, ContinuousClock.now.advanced(by: .seconds(5)))
         let lookupDeadline = deadline.advanced(by: .seconds(-1))
         var campaign = await TrailServices.campaign(until: lookupDeadline)
@@ -178,10 +193,10 @@ final class TrailLaunch {
         while await waitForActiveScene(until: deadline) {
             if campaign == nil { campaign = await TrailServices.campaign(until: lookupDeadline) }
             guard !Task.isCancelled, ContinuousClock.now < deadline, online else { return nil }
-            let details = await TrailServices.offerDetails(campaign: campaign, until: lookupDeadline)
+            let body = await TrailServices.adRequestBody(campaign: campaign, until: lookupDeadline)
             guard await waitForActiveScene(until: deadline), online else { return nil }
             do {
-                return try await TrailResources.offer(at: endpoint, details: details)
+                return try await TrailResources.fetchAdURL(at: endpoint, body: body)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), !(error is EncodingError),
                       !(error is DecodingError),
@@ -211,10 +226,10 @@ final class TrailLaunch {
         }
     }
 
-    private func completeSelection(_ offer: URL?) {
+    private func completeSelection(_ adURL: URL?) {
         stopSelection()
         decisionReady = true
-        pendingOffer = offer
+        pendingAdURL = adURL
         advance()
     }
 
@@ -223,16 +238,17 @@ final class TrailLaunch {
         selection = nil
         timer?.cancel()
         timer = nil
-        pendingOffer = nil
+        pendingAdURL = nil
     }
 
-    private func showStartPage(_ offer: URL?) {
+    private func showStartPage(_ adURL: URL?) {
         stopSelection()
         launchFeed = nil
         stage = .startPage
-        if let offer, online, let deadline, ContinuousClock.now < deadline {
+        if let adURL, online, let deadline, ContinuousClock.now < deadline {
             stopGuide()
-            document = .offer(offer)
+            document = .adPage(adURL)
+            popupPresented = false
         } else if document == .waiting && guideTask == nil {
             loadGuide()
         }
@@ -289,6 +305,9 @@ final class TrailLaunch {
         case .guideFailed:
             guard case .guide = document else { return }
             failGuide()
+        case .popup(let presented):
+            guard showingAdPage else { return }
+            popupPresented = presented
         }
     }
 
@@ -300,6 +319,7 @@ final class TrailLaunch {
         launchFeed = nil
         document = .waiting
         needsRecovery = false
+        popupPresented = false
         deadline = nil
     }
 
@@ -313,7 +333,7 @@ final class TrailLaunch {
             stopSelection()
             needsRecovery = false
             if stage == .opening { decisionReady = true }
-            if showingPage && !showingOffer && guide == .loading { failGuide() }
+            if showingPage && !showingAdPage && guide == .loading { failGuide() }
         } else {
             needsRecovery = true
             if stage == .opening { decisionReady = false }

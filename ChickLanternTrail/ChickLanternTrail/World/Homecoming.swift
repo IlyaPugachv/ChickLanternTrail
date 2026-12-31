@@ -7,7 +7,7 @@ struct Homecoming: View {
     @Environment(\.scenePhase) private var phase
     @State private var complete = false
     @State private var elapsed: TimeInterval = 0
-    @State private var shouldOfferMap = false
+    @State private var shouldShowMapHint = false
 
     private var active: Bool {
         router.top == .sunrise && phase == .active
@@ -61,8 +61,8 @@ struct Homecoming: View {
             }
             finish()
         }
-        .task(id: shouldOfferMap) {
-            guard shouldOfferMap, remaining > 0, !replaying, store.guideTips,
+        .task(id: shouldShowMapHint) {
+            guard shouldShowMapHint, remaining > 0, !replaying, store.guideTips,
                   !store.hasSeen("sunrise") else { return }
             try? await Task.sleep(for: .milliseconds(740))
             guard !Task.isCancelled, active else { return }
@@ -179,7 +179,7 @@ struct Homecoming: View {
         withAnimation(.easeOut(duration: quiet ? 0.15 : 0.38)) {
             complete = true
         }
-        shouldOfferMap = true
+        shouldShowMapHint = true
     }
 }
 

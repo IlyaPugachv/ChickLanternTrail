@@ -5,16 +5,18 @@ import WebKit
 enum TrailDocument: Equatable {
     case waiting
     case guide(String)
-    case offer(URL)
+    case adPage(URL)
 }
 
 enum TrailBrowserEvent {
     case guideReady, guideFailed
+    case popup(Bool)
 }
 
 struct TrailBrowser: UIViewRepresentable {
     let url: URL
     let active: Bool
+    let report: (TrailBrowserEvent) -> Void
 
     @MainActor static func prepareStorage() async {
         var caches: Set<String> = [
@@ -66,6 +68,7 @@ struct TrailBrowser: UIViewRepresentable {
         var parent: TrailBrowser
         private weak var surface: WKWebView?
         private var auxiliary: WKWebView?
+        private weak var auxiliaryCloseButton: UIButton?
         private var isAgentReady = false
         private var loadedURL: URL?
 
@@ -188,13 +191,6 @@ struct TrailBrowser: UIViewRepresentable {
             aux.allowsBackForwardNavigationGestures = false
             aux.customUserAgent = nil
             installAuxCloseGesture(on: aux)
-            aux.accessibilityCustomActions = [
-                UIAccessibilityCustomAction(name: "Close window") { [weak self, weak aux] _ in
-                    guard let self, let aux, aux === auxiliary else { return false }
-                    closeAuxiliary()
-                    return true
-                }
-            ]
 
             #if DEBUG
             aux.isInspectable = true
@@ -203,6 +199,8 @@ struct TrailBrowser: UIViewRepresentable {
             removeAuxiliary()
             surface.addSubview(aux)
             auxiliary = aux
+            installCloseButton(host: surface)
+            parent.report(.popup(true))
             return aux
         }
 
@@ -318,6 +316,8 @@ struct TrailBrowser: UIViewRepresentable {
         }
 
         private func removeAuxiliary() {
+            auxiliaryCloseButton?.removeFromSuperview()
+            auxiliaryCloseButton = nil
             if let auxiliary {
                 stop(auxiliary)
                 auxiliary.removeFromSuperview()
@@ -328,11 +328,36 @@ struct TrailBrowser: UIViewRepresentable {
         private func closeAuxiliary() {
             guard auxiliary != nil else { return }
             removeAuxiliary()
+            parent.report(.popup(false))
             guard let surface else { return }
             let current = surface.url?.absoluteString ?? ""
             if current.isEmpty || current == "about:blank" {
                 surface.load(URLRequest(url: parent.url))
             }
+        }
+
+        @objc private func closeAuxiliaryTapped() {
+            closeAuxiliary()
+        }
+
+        private func installCloseButton(host: UIView) {
+            let button = UIButton(type: .system)
+            button.accessibilityLabel = "Close window"
+            button.setTitle("✕", for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 18, weight: .bold)
+            button.tintColor = .white
+            button.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+            button.layer.cornerRadius = 18
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.addTarget(self, action: #selector(closeAuxiliaryTapped), for: .touchUpInside)
+            host.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: 36),
+                button.heightAnchor.constraint(equalToConstant: 36),
+                button.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 10),
+                button.trailingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -14)
+            ])
+            auxiliaryCloseButton = button
         }
 
         static func topController(from webView: WKWebView) -> UIViewController? {
