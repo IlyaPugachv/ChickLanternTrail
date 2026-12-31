@@ -53,9 +53,8 @@ enum TrailServices {
     private static var consentTask: Task<Void, Never>?
     private static var consentSettled = false
     private static var adjustStarted = false
-    private static var attributionEnabled = false
 
-    static var authorized: Bool {
+    private static var authorized: Bool {
         ATTrackingManager.trackingAuthorizationStatus == .authorized
     }
 
@@ -94,29 +93,18 @@ enum TrailServices {
     static func prepare() {
         guard consentSettled else { return }
         prepareNotifications()
-        let enabled = authorized
-        guard enabled != attributionEnabled else { return }
-        attributionEnabled = enabled
-
-        guard enabled else {
-            if adjustStarted { Adjust.disable() }
-            forwardedAPNs = nil
-            return
-        }
-        if !adjustStarted {
-            #if DEBUG
-            let environment = ADJEnvironmentSandbox
-            #else
-            let environment = ADJEnvironmentProduction
-            #endif
-            guard let token = Bundle.main.object(forInfoDictionaryKey: "TrailAdjustToken") as? String,
-                  let config = ADJConfig(appToken: token, environment: environment, suppressLogLevel: true) else { return }
-            config.logLevel = .suppress
-            config.attConsentWaitingInterval = 120
-            Adjust.initSdk(config)
-            adjustStarted = true
-        }
-        Adjust.enable()
+        guard !adjustStarted else { return }
+        #if DEBUG
+        let environment = ADJEnvironmentSandbox
+        #else
+        let environment = ADJEnvironmentProduction
+        #endif
+        guard let token = Bundle.main.object(forInfoDictionaryKey: "TrailAdjustToken") as? String,
+              let config = ADJConfig(appToken: token, environment: environment, suppressLogLevel: true) else { return }
+        config.logLevel = .suppress
+        config.attConsentWaitingInterval = 120
+        Adjust.initSdk(config)
+        adjustStarted = true
         forwardRegistrationIfNeeded()
     }
 
@@ -124,8 +112,6 @@ enum TrailServices {
 
     fileprivate static var messagingAvailable = false
     private static var registrationRequested = false
-    private static var notificationCheck: Task<Void, Never>?
-    private static var noticesAllowed: Bool?
     private static var registrationFailed = false
     private static var apns: Data?
     private static var forwardedAPNs: Data?
@@ -133,28 +119,16 @@ enum TrailServices {
     private static var tokenRequest: Task<Void, Never>?
 
     fileprivate static func prepareNotifications() {
-        guard notificationCheck == nil else { return }
-        let first = !registrationRequested
-        if first {
-            registrationRequested = true
-            UIApplication.shared.registerForRemoteNotifications()
-        }
-        noticesAllowed = nil
-        notificationCheck = Task {
-            defer { notificationCheck = nil }
-            let center = UNUserNotificationCenter.current()
-            if first {
-                _ = try? await center.requestAuthorization(options: [.provisional, .alert, .sound, .badge])
-            }
-            let status = await center.notificationSettings().authorizationStatus
-            noticesAllowed = status == .authorized || status == .provisional || status == .ephemeral
-            forwardRegistrationIfNeeded()
-        }
+        guard !registrationRequested else { return }
+        registrationRequested = true
+        UIApplication.shared.registerForRemoteNotifications()
+        let options: UNAuthorizationOptions = [.provisional, .alert, .sound, .badge]
+        UNUserNotificationCenter.current().requestAuthorization(options: options) { _, _ in }
     }
 
     fileprivate static func registerAPNs(_ token: Data?) {
         registrationFailed = token == nil
-        guard token != apns else { return }
+        guard token == nil || token != apns else { return }
         tokenRequest?.cancel()
         tokenRequest = nil
         deliveryToken = nil
@@ -183,45 +157,43 @@ enum TrailServices {
         fetchFCM(for: registration)
     }
 
-    private static func fetchFCM(for registration: Data) {
+    private static func fetchFCM(for registration: Data?) {
         tokenRequest = Task {
             // The server expects the FCM token, not a Firebase installation ID.
             guard !Task.isCancelled else { return }
             let token = try? await Messaging.messaging().token()
-            guard !Task.isCancelled, registration == apns else { return }
+            guard !Task.isCancelled, !registrationFailed, registration == apns else { return }
             tokenRequest = nil
             if let token, !token.isEmpty { deliveryToken = token }
         }
     }
 
     private static func forwardRegistrationIfNeeded() {
-        guard attributionEnabled, adjustStarted, authorized, noticesAllowed == true,
-              let apns, apns != forwardedAPNs else { return }
+        guard adjustStarted, let apns, apns != forwardedAPNs else { return }
         Adjust.setPushToken(apns)
         forwardedAPNs = apns
     }
 
     // MARK: - Attribution
 
-    static func offerBody(until deadline: ContinuousClock.Instant) async -> Data? {
-        guard authorized, attributionEnabled, !Task.isCancelled else { return nil }
-        // APNs/FCM can finish while Adjust is still resolving the install.
+    static func offerDetails(campaign: [String: String]?, until deadline: ContinuousClock.Instant) async -> TrailOfferDetails {
         async let push: Void = waitForDeliveryToken(until: deadline)
-        var fields = await campaign(until: deadline)
         async let userID: String? = callback(until: deadline) { timeout, finish in
             Adjust.adid(withTimeout: timeout) { finish($0) }
         }
-        if fields == nil { fields = await campaign(until: deadline) }
         let (identifier, _) = await (userID, push)
-        guard !Task.isCancelled, authorized, attributionEnabled else { return nil }
-        var body = fields ?? [:]
-        body["guid"] = advertisingID ?? UUID().uuidString
-        body["userid"] = identifier ?? ""
-        body["token"] = noticesAllowed == true ? (deliveryToken ?? "pusherror") : "pusherror"
-        return try? JSONEncoder().encode(body)
+        return TrailOfferDetails(
+            guid: advertisingID ?? UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString,
+            token: deliveryToken ?? "pusherror",
+            userid: identifier ?? "",
+            network: campaign?["network"],
+            campaign: campaign?["campaign"],
+            adgroup: campaign?["adgroup"],
+            creative: campaign?["creative"]
+        )
     }
 
-    private static func campaign(until deadline: ContinuousClock.Instant) async -> [String: String]? {
+    static func campaign(until deadline: ContinuousClock.Instant) async -> [String: String]? {
         await callback(until: deadline) { timeout, finish in
             Adjust.attribution(withTimeout: timeout) { attribution in
                 finish(attribution.map(campaignFields))
@@ -230,7 +202,11 @@ enum TrailServices {
     }
 
     private nonisolated static func campaignFields(_ attribution: ADJAttribution) -> [String: String] {
-        let json = attribution.jsonResponse as? [String: Any]
+        let raw: Any? = attribution.jsonResponse
+        let data = (raw as? Data) ?? (raw as? String)?.data(using: .utf8)
+        let json = (raw as? [String: Any]) ?? data.flatMap {
+            (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
+        }
         func text(_ value: Any?) -> String? {
             let raw = (value as? String) ?? (value as? NSNumber)?.stringValue
             guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -247,17 +223,18 @@ enum TrailServices {
     }
 
     private static func waitForDeliveryToken(until deadline: ContinuousClock.Instant) async {
-        guard messagingAvailable else { return }
         let clock = ContinuousClock()
+        guard messagingAvailable, clock.now < deadline, !registrationFailed, deliveryToken == nil else { return }
+        if tokenRequest == nil { fetchFCM(for: apns) }
         for _ in 0..<12 {
-            guard clock.now < deadline, !registrationFailed, noticesAllowed != false, deliveryToken == nil else { return }
+            guard clock.now < deadline, !registrationFailed, deliveryToken == nil else { return }
             if apns != nil { break }
             do { try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(250)))) }
             catch { return }
         }
         guard let registration = apns else { return }
         for _ in 0..<4 {
-            guard !Task.isCancelled, clock.now < deadline, registration == apns, noticesAllowed != false,
+            guard !Task.isCancelled, clock.now < deadline, registration == apns,
                   deliveryToken == nil else { return }
             if tokenRequest == nil { fetchFCM(for: registration) }
             do { try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(500)))) }
@@ -271,7 +248,7 @@ enum TrailServices {
         until deadline: ContinuousClock.Instant,
         _ register: @MainActor (Int, @escaping @Sendable (Value?) -> Void) -> Void
     ) async -> Value? {
-        guard !Task.isCancelled, authorized, attributionEnabled, adjustStarted else { return nil }
+        guard !Task.isCancelled, adjustStarted else { return nil }
         let remaining = ContinuousClock.now.duration(to: deadline).components
         let milliseconds = remaining.seconds * 1_000 + remaining.attoseconds / 1_000_000_000_000_000
         guard milliseconds > 0 else { return nil }

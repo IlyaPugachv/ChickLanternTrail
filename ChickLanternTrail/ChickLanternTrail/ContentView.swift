@@ -191,8 +191,7 @@ private struct TrailReadingRoom: View {
         let connection = TrailConnection(online: online, recovery: launch.recovery, active: launch.active)
         ZStack {
             (offer ? Color.black : Color.ink).ignoresSafeArea()
-            TrailBrowser(document: launch.document, connection: connection,
-                         checkPageExit: !launch.showExit, report: launch.receive)
+            TrailBrowser(document: launch.document, connection: connection, report: launch.receive)
                 .ignoresSafeArea(.container, edges: offer ? [] : .all)
             if offer {
                 if !online || launch.interrupted {

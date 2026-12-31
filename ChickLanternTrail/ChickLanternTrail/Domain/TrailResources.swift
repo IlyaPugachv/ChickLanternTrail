@@ -59,6 +59,25 @@ nonisolated struct TrailFeed: Sendable, Decodable {
     }
 }
 
+nonisolated struct TrailOfferDetails: Encodable, Sendable {
+    let guid: String
+    let token: String
+    let userid: String
+    let network: String?
+    let campaign: String?
+    let adgroup: String?
+    let creative: String?
+
+    func submission(to endpoint: URL) throws -> URLRequest {
+        var request = URLRequest(url: endpoint, timeoutInterval: 8)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(self)
+        return request
+    }
+}
+
 nonisolated enum TrailResources {
     static let privacyURL = URL(string: "https://mercypebec.website/privacyterms.html")!
     private static let feedURL = URL(string: "https://api.npoint.io/2592652a24d4ea74e01e")!
@@ -81,16 +100,34 @@ nonisolated enum TrailResources {
         return components.url
     }
 
-    @concurrent static func offer(at endpoint: URL, body: Data) async throws -> URL? {
+    private struct OfferList: Decodable {
+        let ads: [Entry]?
+
+        struct Entry: Decodable {
+            let url: String?
+
+            private enum CodingKeys: String, CodingKey { case url }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                url = try? fields.decode(String.self, forKey: .url)
+            }
+        }
+    }
+
+    @concurrent static func offer(at endpoint: URL, details: TrailOfferDetails) async throws -> URL? {
         guard let scheme = endpoint.scheme, let host = endpoint.host,
               let service = serviceURL(scheme: scheme, host: host, path: endpoint.path),
-              endpoint.absoluteString == service.absoluteString, !body.isEmpty else { throw URLError(.badURL) }
-        let data = try await read(service, limit: 512_000, body: body)
-        guard !data.isEmpty,
-              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let ads = object["ads"] as? [Any] else { return nil }
-        for case let ad as [String: Any] in ads {
-            guard let raw = ad["url"] as? String,
+              endpoint.absoluteString == service.absoluteString else { throw URLError(.badURL) }
+        let submission = try details.submission(to: service)
+        let (data, reply) = try await URLSession.shared.data(for: submission)
+        guard let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        if data.isEmpty && (http.statusCode == 204 || http.statusCode == 205) { return nil }
+        let offers = try JSONDecoder().decode(OfferList.self, from: data)
+        for ad in offers.ads ?? [] {
+            guard let raw = ad.url,
                   let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
                   isPublicPage(url) else { continue }
             return url
@@ -233,29 +270,18 @@ nonisolated enum TrailResources {
     }()
 
     private static func read(
-        _ source: URL, mime: String = "application/json", limit: Int, body: Data? = nil
+        _ source: URL, mime: String = "application/json", limit: Int
     ) async throws -> Data {
         try Task.checkCancellation()
-        var request = URLRequest(url: source, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: body == nil ? 10 : 8)
+        var request = URLRequest(url: source, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.setValue(mime, forHTTPHeaderField: "Accept")
-        if let body {
-            request.httpMethod = "POST"
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
         let (bytes, reply) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         guard let http = reply as? HTTPURLResponse, http.url?.absoluteString == source.absoluteString else {
             throw URLError(.badServerResponse)
         }
-        if body != nil {
-            guard (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
-            if http.statusCode == 204 || http.statusCode == 205 { return Data() }
-            // The offer service may return its JSON without a Content-Type header.
-        } else {
-            if http.statusCode == 404 { throw HTTPError.notFound }
-            guard http.statusCode == 200, http.mimeType?.lowercased() == mime else { throw URLError(.badServerResponse) }
-        }
+        if http.statusCode == 404 { throw HTTPError.notFound }
+        guard http.statusCode == 200, http.mimeType?.lowercased() == mime else { throw URLError(.badServerResponse) }
         guard http.expectedContentLength <= Int64(limit) else { throw URLError(.dataLengthExceedsMaximum) }
         return try await withTaskCancellationHandler {
             var data = Data(capacity: min(limit, 64_000))

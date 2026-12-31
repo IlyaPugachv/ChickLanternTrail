@@ -16,13 +16,11 @@ struct TrailConnection: Equatable {
 
 enum TrailBrowserEvent {
     case guideReady, guideFailed, offerFailed, offerCommitted, forceExit, recovered, close
-    case pageExit(Bool)
 }
 
 struct TrailBrowser: UIViewRepresentable {
     let document: TrailDocument
     let connection: TrailConnection
-    let checkPageExit: Bool
     let report: (TrailBrowserEvent) -> Void
 
     private static let cleanup = Task { @MainActor in
@@ -75,8 +73,7 @@ struct TrailBrowser: UIViewRepresentable {
         coordinator.session?.stop()
         coordinator.session = nil
         guard document != .waiting else { return }
-        let session = TrailPageSession(coordinator.browser, document: document, connection: connection,
-                                       checkPageExit: checkPageExit, report: report)
+        let session = TrailPageSession(coordinator.browser, document: document, connection: connection, report: report)
         coordinator.session = session
         session.begin()
     }
@@ -95,11 +92,11 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
         var expectedURL: URL?
         var committed = false
         var failed = false
+        var failedCurrentNavigation = false
         var nextGET: URL?
         var currentGET: URL?
         var generation = 0
         var interrupted: (navigation: WKNavigation, url: URL)?
-        var replay: WKNavigation?
 
         init(_ view: WKWebView) {
             self.view = view
@@ -120,8 +117,6 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
     var report: (TrailBrowserEvent) -> Void
     private var connection: TrailConnection
     private let main: Window
-    private let checkPageExit: Bool
-    private var exitTimeout: Task<Void, Never>?
     private var popup: Window?
     private var visible: Window { popup ?? main }
     private var forwardSwipe: UIScreenEdgePanGestureRecognizer?
@@ -136,21 +131,17 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
         return false
     }
 
-    init(_ view: WKWebView, document: TrailDocument, connection: TrailConnection, checkPageExit: Bool,
+    init(_ view: WKWebView, document: TrailDocument, connection: TrailConnection,
          report: @escaping (TrailBrowserEvent) -> Void) {
         self.document = document
         self.connection = connection
         self.report = report
-        self.checkPageExit = checkPageExit
         main = Window(view)
         super.init()
     }
 
     func begin() {
         let view = main.view
-        if isOffer && checkPageExit {
-            view.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "trailExit")
-        }
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsLinkPreview = isOffer
@@ -197,20 +188,9 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
     }
 
     private func applyConnection() {
-        if !connection.active || !connection.online { restoreExit() }
-        if isOffer, !connection.online {
-            guard main.committed else {
-                fail(main)
-                return
-            }
-            let page = visible
-            if let replay = page.replay, page.navigation === replay {
-                page.replay = nil
-                page.view.stopLoading()
-                if let url = page.currentGET, url == page.view.url {
-                    page.interrupted = (replay, url)
-                }
-            }
+        if isOffer, !connection.online, !main.committed {
+            fail(main)
+            return
         }
         loadIfActive()
         resumeIfNeeded()
@@ -220,12 +200,6 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
         failureReport?.cancel()
         guard !stopped else { return }
         stopped = true
-        exitTimeout?.cancel()
-        if isOffer && checkPageExit {
-            main.view.configuration.userContentController.removeScriptMessageHandler(
-                forName: "trailExit", contentWorld: .defaultClient
-            )
-        }
         dismissDialog()
         removePopup()
         if let forwardSwipe { main.view.removeGestureRecognizer(forwardSwipe) }
@@ -247,8 +221,9 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
                 guard !Task.isCancelled, let self else { return }
                 report(isOffer ? .offerFailed : .guideFailed)
             }
-        } else if !window.failed {
+        } else {
             window.failed = true
+            window.failedCurrentNavigation = true
             if window === visible { report(.forceExit) }
         }
     }
@@ -277,32 +252,26 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
         main.view.goForward()
     }
 
-    // Only the interrupted GET of the same visible document can cross a network outage.
+    // A provisional failure can leave the previous page's URL in the web view.
     private func resumeIfNeeded() {
         let page = visible
         guard !stopped, connection.online, connection.active, connection.recovery > page.generation,
-              let interrupted = page.interrupted else { return }
-        guard !page.view.isLoading else { return }
+              let interrupted = page.interrupted, page.navigation === interrupted.navigation,
+              !page.view.isLoading, let next = page.view.load(URLRequest(url: interrupted.url)) else { return }
+        page.navigation = next
         page.interrupted = nil
-        guard page.navigation === interrupted.navigation, page.view.url == interrupted.url,
-              TrailResources.isPublicPage(interrupted.url) else { return }
         page.generation = connection.recovery
         page.expectedURL = interrupted.url
-        page.replay = page.view.load(URLRequest(url: interrupted.url))
-        page.navigation = page.replay
     }
 
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard isOffer, let page = window(view), let navigation else { return }
         if page === main, !page.committed, page.navigation !== navigation { return }
-        restoreExit()
         page.navigation = navigation
+        page.failedCurrentNavigation = false
         page.generation = connection.recovery
         page.interrupted = nil
-        if page.replay !== navigation {
-            page.replay = nil
-            page.currentGET = page.nextGET
-        }
+        page.currentGET = page.nextGET
         page.nextGET = nil
         if page === visible { dismissDialog() }
     }
@@ -310,7 +279,6 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
     func webView(_ view: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
         guard let page = window(view), navigation === page.navigation else { return }
         page.expectedURL = nil
-        page.currentGET = nil
         page.nextGET = nil
     }
 
@@ -327,8 +295,7 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
         guard let page = window(view), let navigation, page.navigation === navigation else { return }
-        page.replay = nil
-        page.interrupted = nil
+        guard !page.failedCurrentNavigation else { return }
         page.currentGET = nil
         if !isOffer {
             guard !page.committed else { return }
@@ -339,9 +306,6 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
         }
         guard let url = view.url, TrailResources.isPublicPage(url) else { return }
         webView(view, didCommit: navigation)
-        if page === main, checkPageExit {
-            view.evaluateJavaScript(Self.observeCloseButton, in: nil, in: .defaultClient) { _ in }
-        }
         if page.failed {
             page.failed = false
             if page === visible { report(.recovered) }
@@ -358,23 +322,26 @@ private final class TrailPageSession: NSObject, WKNavigationDelegate {
 
     private func failed(_ view: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
         guard let page = window(view), let navigation, page.navigation === navigation else { return }
-        page.replay = nil
         let reason = error as? URLError
         if reason?.code == .cancelled {
+            if isOffer, page !== main || page.committed { return }
             Task { [weak self, weak page] in
                 guard let self, let page, page.navigation === navigation,
-                      window(page.view) === page, !page.view.isLoading else { return }
+                      window(page.view) === page, !page.view.isLoading,
+                      !isOffer || !page.committed else { return }
                 fail(page)
             }
             return
         }
         fail(page)
-        guard !stopped, page === visible, let reason, let url = page.currentGET,
-              reason.failingURL == url, view.url == url,
+        guard !stopped, page.interrupted == nil, let reason, let url = page.currentGET,
+              reason.failingURL == url,
               [.networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotConnectToHost,
-               .cannotFindHost, .dnsLookupFailed].contains(reason.code) else { return }
+               .cannotFindHost, .dnsLookupFailed, .dataNotAllowed].contains(reason.code) else { return }
         page.interrupted = (navigation, url)
-        Task { [weak self] in self?.resumeIfNeeded() }
+        if page === visible {
+            Task { [weak self] in self?.resumeIfNeeded() }
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
@@ -440,11 +407,9 @@ extension TrailPageSession {
             preferences.allowsContentJavaScript = true
             preferences.preferredContentMode = .mobile
             page.expectedURL = url
-            page.interrupted = nil
-            let manual = action.navigationType == .linkActivated || action.navigationType == .reload
-                || action.navigationType == .backForward
-            let initial = !page.committed && action.navigationType == .other
-            page.nextGET = (initial || manual) && plainGET && publicPage ? url : nil
+            let safeToRetry = plainGET && publicPage
+                && action.navigationType != .formSubmitted && action.navigationType != .formResubmitted
+            page.nextGET = safeToRetry ? url : nil
         }
 
         if tap, action.targetFrame?.isMainFrame != false, publicPage,
@@ -551,9 +516,7 @@ extension TrailPageSession: WKUIDelegate {
             return nil
         }
         guard TrailResources.isPublicPage(url) || url.absoluteString == "about:blank" else { return nil }
-        restoreExit()
         dismissDialog()
-        main.interrupted = nil
         main.view.accessibilityElementsHidden = true
         main.view.allowsBackForwardNavigationGestures = false
         forwardSwipe?.isEnabled = false
@@ -574,6 +537,7 @@ extension TrailPageSession: WKUIDelegate {
         child.addGestureRecognizer(swipe)
         child.scrollView.panGestureRecognizer.require(toFail: swipe)
         popup = Window(child)
+        if main.failed { report(.recovered) }
         container.addSubview(child)
         return child
     }
@@ -599,6 +563,7 @@ extension TrailPageSession: WKUIDelegate {
         dismissDialog()
         removePopup()
         report(main.failed ? .forceExit : .recovered)
+        resumeIfNeeded()
     }
 
     private func removePopup() {
@@ -633,71 +598,6 @@ extension TrailPageSession: WKUIDelegate {
             }
             decisionHandler(.prompt)
         }
-    }
-}
-
-// The flag can suppress the native close button only while a visible, tappable
-// window.close control is present. Handle that tap here too: WebKit may ignore
-// window.close for a window the app itself opened. Never run this in the guide.
-extension TrailPageSession: WKScriptMessageHandler {
-    private static let observeCloseButton = #"""
-    (() => {
-      if (window.trailExitInstalled) return;
-      window.trailExitInstalled = true;
-      const send = value => window.webkit.messageHandlers.trailExit.postMessage(value);
-      function visibleButton() {
-        for (const button of document.querySelectorAll('button[onclick]:enabled')) {
-          if (!/^\s*window\.close\(\)\s*;?\s*$/.test(button.getAttribute('onclick'))) continue;
-          if (!/^(close( offer)?|exit|×|x|✕)$/i.test(button.innerText.trim())) continue;
-          const box = button.getBoundingClientRect();
-          if (box.width < 44 || box.height < 44 || box.top < 0 || box.left < 0 ||
-              box.bottom > innerHeight || box.right > innerWidth) continue;
-          if (!button.checkVisibility?.({checkOpacity:true, checkVisibilityCSS:true})) continue;
-          const hit = document.elementFromPoint(box.left + box.width/2, box.top + box.height/2);
-          if (button.contains(hit)) return button;
-        }
-      }
-      let available = false;
-      function update() {
-        const found = !document.hidden && !!visibleButton();
-        if (available || found) send(found ? 'visible' : 'hidden');
-        available = found;
-      }
-      window.addEventListener('click', event => {
-        if (event.isTrusted && visibleButton()?.contains(event.target)) send('close');
-      }, true);
-      window.addEventListener('pagehide', () => send('hidden'));
-      window.setInterval(update, 800);
-      update();
-    })()
-    """#
-
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard !stopped, isOffer, checkPageExit, connection.active, connection.online,
-              popup == nil, main.committed, !main.failed, !main.view.isLoading,
-              message.webView === main.view, message.frameInfo.isMainFrame,
-              let url = main.view.url, message.frameInfo.request.url == url,
-              let signal = message.body as? String else { return }
-        switch signal {
-        case "close":
-            report(.close)
-        case "visible":
-            if exitTimeout == nil { report(.pageExit(true)) }
-            exitTimeout?.cancel()
-            exitTimeout = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                self?.restoreExit()
-            }
-        default:
-            restoreExit()
-        }
-    }
-
-    private func restoreExit() {
-        guard exitTimeout != nil else { return }
-        exitTimeout?.cancel()
-        exitTimeout = nil
-        report(.pageExit(false))
     }
 }
 
