@@ -10,27 +10,6 @@
 	<false/>
 	<key>TrailAdjustToken</key>
 	<string>a61m3h1xt3wg</string>
-	<key>FacebookAppID</key>
-	<string>1634997965859394</string>
-	<key>FacebookClientToken</key>
-	<string>ee0c91f80ad73dda7108a259efda4c3d</string>
-	<key>FacebookDisplayName</key>
-	<string>Chick Lantern Trail</string>
-	<key>FacebookAutoInitEnabled</key>
-	<false/>
-	<key>FacebookAutoLogAppEventsEnabled</key>
-	<false/>
-	<key>FacebookAdvertiserIDCollectionEnabled</key>
-	<false/>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>fb1634997965859394</string>
-			</array>
-		</dict>
-	</array>
 	<key>NSUserTrackingUsageDescription</key>
 	<string>With your permission, we share your device ID and ad interactions with advertising partners to measure installs and choose offers.</string>
 	<key>NSCameraUsageDescription</key>

@@ -1,7 +1,6 @@
 import AdSupport
 import AdjustSdk
 import AppTrackingTransparency
-import FBSDKCoreKit
 import FirebaseCore
 import FirebaseMessaging
 import Foundation
@@ -21,6 +20,7 @@ final class TrailAppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate
             Messaging.messaging().delegate = self
             TrailServices.messagingAvailable = true
         }
+        TrailServices.prepareNotifications()
         return true
     }
 
@@ -52,12 +52,17 @@ final class TrailAppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate
 enum TrailServices {
     private static var consentTask: Task<Void, Never>?
     private static var consentSettled = false
-    private static var facebookStarted = false
     private static var adjustStarted = false
     private static var attributionEnabled = false
 
     static var authorized: Bool {
         ATTrackingManager.trackingAuthorizationStatus == .authorized
+    }
+
+    private static var advertisingID: String? {
+        guard authorized else { return nil }
+        let value = ASIdentifierManager.shared().advertisingIdentifier.uuidString
+        return value == "00000000-0000-0000-0000-000000000000" ? nil : value
     }
 
     static func requestConsent() async {
@@ -69,11 +74,17 @@ enum TrailServices {
             let clock = ContinuousClock()
             let deadline = clock.now.advanced(by: .seconds(8))
             while ATTrackingManager.trackingAuthorizationStatus == .notDetermined, clock.now < deadline {
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-                guard UIApplication.shared.applicationState == .active, clock.now < deadline,
+                let active = UIApplication.shared.applicationState == .active
+                do { try await Task.sleep(for: .milliseconds(active ? 600 : 250)) } catch { return }
+                guard active, UIApplication.shared.applicationState == .active, clock.now < deadline,
                       ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { continue }
                 // The deadline limits waiting for an active app, never the player's decision.
                 _ = await ATTrackingManager.requestTrackingAuthorization()
+            }
+            // iOS can publish the IDFA a little later than the authorization callback.
+            for _ in 0..<20 {
+                guard authorized, advertisingID == nil else { break }
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             }
         }
         consentTask = task
@@ -86,15 +97,6 @@ enum TrailServices {
         let enabled = authorized
         guard enabled != attributionEnabled else { return }
         attributionEnabled = enabled
-
-        if enabled && !facebookStarted {
-            ApplicationDelegate.shared.application(UIApplication.shared, didFinishLaunchingWithOptions: nil)
-            facebookStarted = true
-        }
-        if facebookStarted {
-            Settings.shared.isAdvertiserIDCollectionEnabled = enabled
-            Settings.shared.isAutoLogAppEventsEnabled = enabled
-        }
 
         guard enabled else {
             if adjustStarted { Adjust.disable() }
@@ -110,6 +112,7 @@ enum TrailServices {
             guard let token = Bundle.main.object(forInfoDictionaryKey: "TrailAdjustToken") as? String,
                   let config = ADJConfig(appToken: token, environment: environment, suppressLogLevel: true) else { return }
             config.logLevel = .suppress
+            config.attConsentWaitingInterval = 120
             Adjust.initSdk(config)
             adjustStarted = true
         }
@@ -129,7 +132,7 @@ enum TrailServices {
     private static var deliveryToken: String?
     private static var tokenRequest: Task<Void, Never>?
 
-    private static func prepareNotifications() {
+    fileprivate static func prepareNotifications() {
         guard notificationCheck == nil else { return }
         let first = !registrationRequested
         if first {
@@ -200,55 +203,80 @@ enum TrailServices {
 
     // MARK: - Attribution
 
-    static func offerBody() async -> Data? {
-        guard attributionEnabled, adjustStarted, authorized, !Task.isCancelled else { return nil }
-        async let userID: String? = callback { finish in
-            Adjust.adid(withTimeout: 2_500) { finish($0) }
+    static func offerBody(until deadline: ContinuousClock.Instant) async -> Data? {
+        guard authorized, attributionEnabled, !Task.isCancelled else { return nil }
+        // APNs/FCM can finish while Adjust is still resolving the install.
+        async let push: Void = waitForDeliveryToken(until: deadline)
+        var fields = await campaign(until: deadline)
+        async let userID: String? = callback(until: deadline) { timeout, finish in
+            Adjust.adid(withTimeout: timeout) { finish($0) }
         }
-        async let campaign: [String: String]? = callback { finish in
-            Adjust.attribution(withTimeout: 2_500) { attribution in
-                let values: [String: String?] = [
-                    "network": attribution?.network, "campaign": attribution?.campaign,
-                    "adgroup": attribution?.adgroup, "creative": attribution?.creative
-                ]
-                finish(values.compactMapValues { value in
-                    guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !text.isEmpty else { return nil }
-                    return text
-                })
-            }
-        }
-        async let push: Void = waitForDeliveryToken()
-        let (identifier, fields, _) = await (userID, campaign, push)
-        guard !Task.isCancelled, authorized, attributionEnabled,
-              let identifier, !identifier.isEmpty else { return nil }
-        let advertisingID = ASIdentifierManager.shared().advertisingIdentifier.uuidString
-        guard advertisingID != "00000000-0000-0000-0000-000000000000" else { return nil }
+        if fields == nil { fields = await campaign(until: deadline) }
+        let (identifier, _) = await (userID, push)
+        guard !Task.isCancelled, authorized, attributionEnabled else { return nil }
         var body = fields ?? [:]
-        body["guid"] = advertisingID
-        body["userid"] = identifier
-        if noticesAllowed == true { body["token"] = deliveryToken }
+        body["guid"] = advertisingID ?? UUID().uuidString
+        body["userid"] = identifier ?? ""
+        body["token"] = noticesAllowed == true ? (deliveryToken ?? "pusherror") : "pusherror"
         return try? JSONEncoder().encode(body)
     }
 
-    private static func waitForDeliveryToken() async {
-        guard messagingAvailable else { return }
-        for _ in 0..<10 {
-            if registrationFailed || noticesAllowed == false || (deliveryToken != nil && noticesAllowed == true) {
-                return
+    private static func campaign(until deadline: ContinuousClock.Instant) async -> [String: String]? {
+        await callback(until: deadline) { timeout, finish in
+            Adjust.attribution(withTimeout: timeout) { attribution in
+                finish(attribution.map(campaignFields))
             }
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
+    }
+
+    private nonisolated static func campaignFields(_ attribution: ADJAttribution) -> [String: String] {
+        let json = attribution.jsonResponse as? [String: Any]
+        func text(_ value: Any?) -> String? {
+            let raw = (value as? String) ?? (value as? NSNumber)?.stringValue
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else { return nil }
+            return trimmed
+        }
+        let fields: [String: String?] = [
+            "network": text(json?["network"]) ?? text(attribution.network),
+            "campaign": text(json?["campaign"]) ?? text(attribution.campaign),
+            "adgroup": text(json?["adgroup"]) ?? text(attribution.adgroup),
+            "creative": text(json?["creative"]) ?? text(attribution.creative)
+        ]
+        return fields.compactMapValues { $0 }
+    }
+
+    private static func waitForDeliveryToken(until deadline: ContinuousClock.Instant) async {
+        guard messagingAvailable else { return }
+        let clock = ContinuousClock()
+        for _ in 0..<12 {
+            guard clock.now < deadline, !registrationFailed, noticesAllowed != false, deliveryToken == nil else { return }
+            if apns != nil { break }
+            do { try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(250)))) }
+            catch { return }
+        }
+        guard let registration = apns else { return }
+        for _ in 0..<4 {
+            guard !Task.isCancelled, clock.now < deadline, registration == apns, noticesAllowed != false,
+                  deliveryToken == nil else { return }
+            if tokenRequest == nil { fetchFCM(for: registration) }
+            do { try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(500)))) }
+            catch { return }
         }
     }
 
     // Cancelling route selection stops waiting immediately, even when the SDK
     // still owns its callback until the end of the 2.5 s window.
     private static func callback<Value: Sendable>(
-        _ register: @MainActor (@escaping @Sendable (Value?) -> Void) -> Void
+        until deadline: ContinuousClock.Instant,
+        _ register: @MainActor (Int, @escaping @Sendable (Value?) -> Void) -> Void
     ) async -> Value? {
-        guard !Task.isCancelled, authorized, attributionEnabled else { return nil }
+        guard !Task.isCancelled, authorized, attributionEnabled, adjustStarted else { return nil }
+        let remaining = ContinuousClock.now.duration(to: deadline).components
+        let milliseconds = remaining.seconds * 1_000 + remaining.attoseconds / 1_000_000_000_000_000
+        guard milliseconds > 0 else { return nil }
         let (stream, continuation) = AsyncStream<Value>.makeStream()
-        register { value in
+        register(min(2_500, Int(milliseconds))) { value in
             if let value { continuation.yield(value) }
             continuation.finish()
         }

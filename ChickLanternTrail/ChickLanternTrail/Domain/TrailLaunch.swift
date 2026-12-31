@@ -8,13 +8,17 @@ final class TrailLaunch {
     enum Stage { case opening, repair, startPage, game, settingsGuide }
     enum GuideState { case loading, available, unavailable }
 
-    // Only the offer request waits seven local calendar days from Dec 30, 2026.
     private static let offerRequestEnabled: Bool = {
+        #warning("Restore the seven-day offer delay after testing, before submitting for App Review.")
+        return true
+
+        /*
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         guard let start = calendar.date(from: DateComponents(year: 2026, month: 12, day: 30)),
               let date = calendar.date(byAdding: .day, value: 7, to: start) else { return false }
         return Date.now >= date
+        */
     }()
 
     private static let exitKey = "trail.courtyard.showExit"
@@ -27,12 +31,12 @@ final class TrailLaunch {
     private(set) var showExit = UserDefaults.standard.object(forKey: TrailLaunch.exitKey) as? Bool ?? true
     private var pageHasExit = false
     private(set) var active = false
-    private(set) var online: Bool?
+    private(set) var online = true
     private(set) var recovery = 0
 
     var showingPage: Bool { stage == .startPage || stage == .settingsGuide }
     var needsCloseButton: Bool {
-        !showingOffer || showExit || !offerCommitted || !pageHasExit || interrupted || online != true || !active
+        !showingOffer || showExit || !offerCommitted || !pageHasExit || interrupted || !online || !active
     }
     var showingOffer: Bool {
         if case .offer = document { return true }
@@ -59,9 +63,11 @@ final class TrailLaunch {
         guard !started else { return }
         started = true
         Task { await store.load() }
+        launchFeed = refreshFeed()
         monitor.pathUpdateHandler = { [weak self] path in
-            let connected = path.status == .satisfied
-            Task { @MainActor in self?.networkChanged(connected) }
+            guard path.status != .requiresConnection else { return }
+            let connected = path.status != .unsatisfied
+            Task { @MainActor [weak self] in self?.networkChanged(connected) }
         }
         monitor.start(queue: .main)
         Task { await TrailBrowser.prepareStorage() }
@@ -103,16 +109,17 @@ final class TrailLaunch {
         guard active else { return }
         if needsRecovery {
             needsRecovery = false
-            if online == true {
+            if online {
                 if stage == .opening || (stage == .startPage && !showingOffer && !guideOnly) {
                     launchFeed = refreshFeed()
                 } else if !showingOffer {
                     refreshFeed()
                 }
                 if showingPage && !showingOffer && guide == .unavailable { loadGuide() }
-                if stage == .startPage && !showingOffer && !guideOnly {
+                if stage == .opening && consentReady {
                     deadline = ContinuousClock.now.advanced(by: .seconds(8))
-                    choosePage()
+                } else if stage == .startPage && !showingOffer && !guideOnly {
+                    choosePage(afterRecovery: true)
                 }
             }
         }
@@ -123,10 +130,6 @@ final class TrailLaunch {
         if stage == .opening {
             guard consentReady else { return }
             if !decisionReady && selection == nil {
-                if online == nil, let deadline, ContinuousClock.now < deadline {
-                    startTimer(until: deadline)
-                    return
-                }
                 choosePage()
                 return
             }
@@ -162,32 +165,62 @@ final class TrailLaunch {
         return task
     }
 
-    private func choosePage() {
-        guard let deadline, ContinuousClock.now < deadline, online == true,
-              Self.offerRequestEnabled, TrailServices.authorized, !guideOnly else {
+    private func choosePage(afterRecovery: Bool = false) {
+        guard online, Self.offerRequestEnabled, TrailServices.authorized, !guideOnly else {
             completeSelection(nil)
             return
         }
+        if !afterRecovery {
+            guard let deadline, ContinuousClock.now < deadline else {
+                completeSelection(nil)
+                return
+            }
+            startTimer(until: deadline)
+        }
         // ATT may take longer than the GET. Reuse its completed result for this connection.
         let feed = launchFeed ?? refreshFeed()
-        startTimer(until: deadline)
         selection = Task {
             guard let endpoint = await feed.value?.endpoint, !Task.isCancelled else {
                 if !Task.isCancelled { completeSelection(nil) }
                 return
             }
-            guard await waitForActiveScene(until: deadline) else { return }
-            let body = await TrailServices.offerBody()
-            guard await waitForActiveScene(until: deadline) else { return }
-            guard !Task.isCancelled else { return }
-            guard let body, TrailServices.authorized, online == true, ContinuousClock.now < deadline else {
-                completeSelection(nil)
-                return
+            if afterRecovery {
+                let retryDeadline = ContinuousClock.now.advanced(by: .seconds(8))
+                deadline = retryDeadline
+                startTimer(until: retryDeadline)
             }
-            let url = try? await TrailResources.offer(at: endpoint, body: body)
+            guard let deadline, await waitForActiveScene(until: deadline) else { return }
+            let url = await resolveOffer(at: endpoint, until: deadline)
             guard !Task.isCancelled else { return }
             completeSelection(ContinuousClock.now < deadline ? url : nil)
         }
+    }
+
+    private func resolveOffer(at endpoint: URL, until deadline: ContinuousClock.Instant) async -> URL? {
+        let retryUntil = min(deadline, ContinuousClock.now.advanced(by: .seconds(5)))
+        // Reserve time for the POST even when configuration or SDK callbacks are slow.
+        let lookupDeadline = deadline.advanced(by: .seconds(-1))
+        guard let body = await TrailServices.offerBody(until: lookupDeadline) else { return nil }
+        var failures = 0
+        while await waitForActiveScene(until: deadline) {
+            guard online, TrailServices.authorized, failures == 0 || ContinuousClock.now < retryUntil else { return nil }
+            do {
+                return try await TrailResources.offer(at: endpoint, body: body)
+            } catch let error as URLError {
+                // Retry only when a connection could not be established. Never repeat a delivered POST.
+                switch error.code {
+                case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .notConnectedToInternet: break
+                default: return nil
+                }
+                failures += 1
+                let delay = Duration.milliseconds(min(2_000, failures * 400))
+                guard ContinuousClock.now.advanced(by: delay) < retryUntil else { return nil }
+                do { try await Task.sleep(for: delay) } catch { return nil }
+            } catch {
+                return nil
+            }
+        }
+        return nil
     }
 
     private func waitForActiveScene(until deadline: ContinuousClock.Instant) async -> Bool {
@@ -224,7 +257,7 @@ final class TrailLaunch {
         stopSelection()
         launchFeed = nil
         stage = .startPage
-        if let url, online == true, TrailServices.authorized,
+        if let url, online, TrailServices.authorized,
            let deadline, ContinuousClock.now < deadline {
             stopGuide()
             document = .offer(url)
@@ -238,7 +271,7 @@ final class TrailLaunch {
     func openSettingsGuide() {
         guard stage == .game else { return }
         stage = .settingsGuide
-        if online == true { refreshFeed() }
+        if online { refreshFeed() }
         loadGuide()
     }
 
@@ -255,7 +288,7 @@ final class TrailLaunch {
         document = .waiting
         guide = .loading
         guard active else { return }
-        guard online == true else {
+        guard online else {
             guide = .unavailable
             return
         }
@@ -320,7 +353,6 @@ final class TrailLaunch {
 
     private func networkChanged(_ connected: Bool) {
         guard online != connected else { return }
-        let first = online == nil
         online = connected
         if !connected {
             feedTask?.cancel()
@@ -330,8 +362,6 @@ final class TrailLaunch {
             needsRecovery = false
             if stage == .opening { decisionReady = true }
             if showingPage && !showingOffer && guide == .loading { failGuide() }
-        } else if first && stage == .opening {
-            launchFeed = refreshFeed()
         } else {
             recovery += 1
             needsRecovery = true

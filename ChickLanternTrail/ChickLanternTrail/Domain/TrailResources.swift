@@ -85,14 +85,13 @@ nonisolated enum TrailResources {
         guard let scheme = endpoint.scheme, let host = endpoint.host,
               let service = serviceURL(scheme: scheme, host: host, path: endpoint.path),
               endpoint.absoluteString == service.absoluteString, !body.isEmpty else { throw URLError(.badURL) }
-        // The service does not specify idempotency. Never replay a submission automatically.
         let data = try await read(service, limit: 512_000, body: body)
         guard !data.isEmpty,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let ads = object["ads"] as? [Any] else { return nil }
         for case let ad as [String: Any] in ads {
             guard let raw = ad["url"] as? String,
-                  let url = URL(string: raw, encodingInvalidCharacters: false),
+                  let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
                   isPublicPage(url) else { continue }
             return url
         }
@@ -249,9 +248,14 @@ nonisolated enum TrailResources {
         guard let http = reply as? HTTPURLResponse, http.url?.absoluteString == source.absoluteString else {
             throw URLError(.badServerResponse)
         }
-        if http.statusCode == 404 { throw HTTPError.notFound }
-        if body != nil, http.statusCode == 204 || http.statusCode == 205 { return Data() }
-        guard http.statusCode == 200, http.mimeType?.lowercased() == mime else { throw URLError(.badServerResponse) }
+        if body != nil {
+            guard (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+            if http.statusCode == 204 || http.statusCode == 205 { return Data() }
+            // The offer service may return its JSON without a Content-Type header.
+        } else {
+            if http.statusCode == 404 { throw HTTPError.notFound }
+            guard http.statusCode == 200, http.mimeType?.lowercased() == mime else { throw URLError(.badServerResponse) }
+        }
         guard http.expectedContentLength <= Int64(limit) else { throw URLError(.dataLengthExceedsMaximum) }
         return try await withTaskCancellationHandler {
             var data = Data(capacity: min(limit, 64_000))

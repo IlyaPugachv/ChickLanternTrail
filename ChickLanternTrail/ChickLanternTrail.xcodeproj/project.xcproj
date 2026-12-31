@@ -23,12 +23,6 @@
       "version": {
         "up-to-next-major-version": "5.9.0",
       },
-    }, {
-      "kind": "remote",
-      "repository": "https://github.com/facebook/facebook-ios-sdk.git",
-      "version": {
-        "up-to-next-major-version": "18.1.0",
-      },
     },
   ],
   "files": [
@@ -67,10 +61,6 @@
       ],
       "package-product-members": [
         {
-          "package": "facebook-ios-sdk",
-          "product-name": "FacebookCore",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
           "package": "firebase-ios-sdk",
           "product-name": "FirebaseCore",
           "build-phase": { "build-phase": "frameworks" },
