@@ -13,20 +13,14 @@ final class TrailLaunch {
         return true
     }()
 
-    private static let exitKey = "trail.courtyard.showExit"
     private(set) var stage = Stage.opening
     private(set) var cards: [TrailCard] = []
     private(set) var document = TrailDocument.waiting
     private(set) var guide = GuideState.loading
-    private var popupPresented = false
-    private(set) var showExit = UserDefaults.standard.object(forKey: TrailLaunch.exitKey) as? Bool ?? true
     private(set) var active = false
     private(set) var online = true
 
     var showingPage: Bool { stage == .startPage || stage == .settingsGuide }
-    var needsCloseButton: Bool {
-        !showingOffer || (!popupPresented && (showExit || !online))
-    }
     var showingOffer: Bool {
         if case .offer = document { return true }
         return false
@@ -139,13 +133,7 @@ final class TrailLaunch {
             let feed = try? await TrailResources.feed()
             guard !Task.isCancelled else { return nil }
             feedTask = nil
-            if let feed {
-                if let notes = feed.cards { cards = notes }
-                if let flag = feed.showExit {
-                    showExit = flag
-                    UserDefaults.standard.set(flag, forKey: Self.exitKey)
-                }
-            }
+            if let notes = feed?.cards { cards = notes }
             return feed
         }
         feedTask = task
@@ -245,7 +233,6 @@ final class TrailLaunch {
         if let offer, online, let deadline, ContinuousClock.now < deadline {
             stopGuide()
             document = .offer(offer)
-            popupPresented = false
         } else if document == .waiting && guideTask == nil {
             loadGuide()
         }
@@ -302,9 +289,6 @@ final class TrailLaunch {
         case .guideFailed:
             guard case .guide = document else { return }
             failGuide()
-        case .popup(let presented):
-            guard showingOffer else { return }
-            popupPresented = presented
         }
     }
 
@@ -316,7 +300,6 @@ final class TrailLaunch {
         launchFeed = nil
         document = .waiting
         needsRecovery = false
-        popupPresented = false
         deadline = nil
     }
 

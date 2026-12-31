@@ -6,11 +6,10 @@ nonisolated struct TrailCard: Identifiable, Sendable {
 
 nonisolated struct TrailFeed: Sendable, Decodable {
     let cards: [TrailCard]?
-    let showExit: Bool?
     let endpoint: URL?
 
     private enum Field: String, CodingKey {
-        case type, id, title, situation, move, result, showExit, scheme, host, path
+        case type, id, title, situation, move, result, scheme, host, path
     }
 
     init(from decoder: Decoder) throws {
@@ -18,7 +17,6 @@ nonisolated struct TrailFeed: Sendable, Decodable {
         var notes: [TrailCard] = []
         var containsNotes = false
         var ids: Set<String> = []
-        var exit: Bool?
         var service: URL?
 
         while !records.isAtEnd {
@@ -37,8 +35,6 @@ nonisolated struct TrailFeed: Sendable, Decodable {
                 guard let id = text(.id), let title = text(.title), let situation = text(.situation),
                       let move = text(.move), let result = text(.result), ids.insert(id).inserted else { continue }
                 notes.append(TrailCard(id: id, title: title, situation: situation, move: move, result: result))
-            case "lanternWindow" where exit == nil:
-                exit = try? fields.decode(Bool.self, forKey: .showExit)
             case "courtyard" where service == nil:
                 guard let scheme = try? fields.decode(String.self, forKey: .scheme),
                       let host = try? fields.decode(String.self, forKey: .host),
@@ -48,11 +44,10 @@ nonisolated struct TrailFeed: Sendable, Decodable {
                 continue
             }
         }
-        if records.currentIndex > 0 && notes.isEmpty && exit == nil && service == nil {
+        if records.currentIndex > 0 && notes.isEmpty && service == nil {
             throw DecodingError.dataCorruptedError(in: records, debugDescription: "No usable trail records")
         }
         cards = containsNotes && notes.isEmpty ? nil : notes
-        showExit = exit
         endpoint = service
     }
 }
